@@ -40,6 +40,7 @@ DEFAULT_META = {
     "h1_page_break": False,
     "table_captions": True,
     "table_keep_together": True,
+    "table_continuation": True,
     "figure_captions": True,
     "formula_numbers": True,
     "latex": True,
@@ -1025,8 +1026,9 @@ def open_template(path: Path, mapping: dict):
 
 
 # ---------------------------------------------------------------- word/pdf
-def word_export(docx_path: Path, pdf_path: Path | None = None, timeout: int = 180):
-    """Обновляет поля (TOC) и экспортирует PDF через Word в отдельном процессе.
+def word_export(docx_path: Path, pdf_path: Path | None = None, timeout: int = 180,
+                table_continuation: bool = True):
+    """Обновляет поля (TOC), режет длинные таблицы и экспортирует PDF через Word.
 
     Зависший Word убивается по таймауту, сборка docx при этом остаётся целой.
     """
@@ -1035,7 +1037,7 @@ def word_export(docx_path: Path, pdf_path: Path | None = None, timeout: int = 18
     docx_path = Path(docx_path).resolve()
     pdf_path = Path(pdf_path).resolve() if pdf_path else None
     cmd = [sys.executable, "-X", "utf8", "-m", "md2gost.wordexport",
-           str(docx_path), str(pdf_path or "")]
+           str(docx_path), str(pdf_path or ""), "1" if table_continuation else "0"]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout,
                            creationflags=0x08000000 if sys.platform == "win32" else 0)
@@ -1126,6 +1128,9 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
     def harmless_empty(i, p) -> bool:
         if p._p.findall(".//" + qn("w:fldChar")) or p._p.findall(".//" + qn("w:br")):
             return True
+        nxt = p._p.getnext()
+        if nxt is None or nxt.tag == qn("w:sectPr"):
+            return True  # Word требует абзац в конце документа
         prev_style = doc.paragraphs[i - 1].style.name.lower() if i > 0 else ""
         return prev_style.startswith("toc") or prev_style.startswith("содержание")
 
@@ -1189,11 +1194,14 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
 
     # подписи таблиц/рисунков и ссылки на них в тексте (без самих подписей)
     body_paras = [p.text for p in doc.paragraphs
-                  if not re.match(r"^(Таблица|Рисунок)\s+\d+", p.text.strip())]
+                  if not re.match(r"^(Таблица|Рисунок)\s+\d+", p.text.strip())
+                  and not re.match(r"^Продолжение таблицы", p.text.strip())]
     full_text = "\n".join(body_paras).lower()
-    for ti in range(1, len(doc.tables) + 1):
-        if not re.search(rf"таблиц[а-я]*\s*{ti}\b", full_text):
-            issues.append(f"нет ссылки «таблица {ti}» в тексте (объект есть, ссылки нет)")
+    cap_nums = sorted({int(m.group(1)) for p in doc.paragraphs
+                       for m in [re.match(r"^Таблица\s+(\d+)", p.text.strip())] if m})
+    for n in cap_nums:
+        if not re.search(rf"таблиц[а-я]*\s*{n}\b", full_text):
+            issues.append(f"нет ссылки «таблица {n}» в тексте (объект есть, ссылки нет)")
     fig_nums = [int(m.group(1)) for p in doc.paragraphs
                 for m in [re.match(r"^Рисунок\s+(\d+)\s+[–—−-]", p.text.strip())] if m]
     for n in fig_nums:
@@ -1345,7 +1353,8 @@ def build(md_path, out_path=None, pdf: bool = False, overrides: dict | None = No
     if pdf:
         pdf_path = out_path.with_suffix(".pdf")
         try:
-            word_export(out_path, pdf_path)
+            word_export(out_path, pdf_path,
+                        table_continuation=meta.get("table_continuation", True))
         except Exception as e:  # noqa: BLE001
             where = "Windows + Microsoft Word" if sys.platform == "win32" else "Windows (на этой ОС PDF не собирается)"
             print(f"! PDF не собран ({e}). Нужен {where}. docx готов — поля обнови в Word вручную.",

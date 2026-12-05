@@ -148,6 +148,20 @@ def test_title_template_drops_empty_fields(tmp_path):
     assert "Тема: «Тема»" in text
 
 
+def test_add_continuation_paragraphs(tmp_path):
+    from md2gost.wordexport import add_continuation_paragraphs
+    doc = Document()
+    doc.add_paragraph("Таблица 1 – Данные")
+    doc.add_table(rows=1, cols=2)
+    doc.add_paragraph("")
+    doc.add_table(rows=1, cols=2)
+    path = tmp_path / "cont.docx"
+    doc.save(str(path))
+    assert add_continuation_paragraphs(path) == 1
+    text = "\n".join(p.text for p in Document(str(path)).paragraphs)
+    assert "Продолжение таблицы 1" in text
+
+
 def test_verify_duplicate_formula_numbers(tmp_path):
     text = ("---\ntitle_page: false\n---\n\n# Т\n\n"
             "$$a=1 \\tag{7}$$\n\n$$b=2 \\tag{7}$$\n")

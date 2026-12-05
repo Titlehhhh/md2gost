@@ -22,6 +22,7 @@ heading_numbers: strip
 h1_page_break: false
 table_captions: true
 table_keep_together: true
+table_continuation: true
 figure_captions: true
 formula_numbers: true
 latex: true
