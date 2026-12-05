@@ -122,6 +122,21 @@ def test_formula_numbering_with_tags(tmp_path):
     assert nums == [1, 5, 6], nums
 
 
+def test_omml_operators_are_upright():
+    import pytest
+
+    from md2gost.omml import latex_to_omml
+    root = latex_to_omml(r"f_5=\min\{5+9;\,6+6\}=12")
+    if root is None:
+        pytest.skip("нет Office с MML2OMML.XSL")
+    ns = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+    ops = [r for r in root.iter(f"{ns}r")
+           if "".join(t.text or "" for t in r.findall(f"{ns}t")).strip() == "min"]
+    assert ops, "оператор min не найден в OMML"
+    assert any(r.find(f"{ns}rPr/{ns}nor") is not None
+               or r.find(f"{ns}rPr/{ns}sty") is not None for r in ops)
+
+
 def test_inline_formula_at_line_start_stays_in_paragraph():
     blocks = parse_blocks(["$x^2$ плюс текст", "и продолжение."])
     assert blocks == [{"type": "para", "text": "$x^2$ плюс текст и продолжение."}]

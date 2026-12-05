@@ -30,6 +30,27 @@ def _stylesheet():
     return None
 
 
+MATHML_NS = "http://www.w3.org/1998/Math/MathML"
+
+# Имена функций по ГОСТ пишутся прямым шрифтом, а latex2mathml отдаёт \min
+# как <mo>, который Word делает курсивным. Список — стандартные операторы LaTeX.
+_OPERATORS = {
+    "sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan",
+    "sinh", "cosh", "tanh", "coth", "log", "ln", "lg", "exp", "min", "max",
+    "lim", "sup", "inf", "det", "gcd", "mod", "arg", "ker", "dim", "deg",
+}
+
+
+def _mark_operators(tree) -> None:
+    """Превращает имена функций в <mtext>, чтобы Word рисовал их прямыми."""
+    for el in list(tree.iter()):
+        if not isinstance(el.tag, str):
+            continue
+        tag = etree.QName(el).localname
+        if tag in ("mo", "mi") and (el.text or "").strip() in _OPERATORS:
+            el.tag = f"{{{MATHML_NS}}}mtext"
+
+
 def latex_to_omml(latex: str):
     """Возвращает lxml-элемент <m:oMath> или None, если конвертация недоступна."""
     try:
@@ -45,6 +66,7 @@ def latex_to_omml(latex: str):
         return None
     try:
         tree = etree.fromstring(mathml.encode("utf-8"))
+        _mark_operators(tree)
         result = xsl(tree)
         root = result.getroot()
         if root is None:
