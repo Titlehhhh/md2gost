@@ -1198,7 +1198,8 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
                   and not re.match(r"^Продолжение таблицы", p.text.strip())]
     full_text = "\n".join(body_paras).lower()
     cap_nums = sorted({int(m.group(1)) for p in doc.paragraphs
-                       for m in [re.match(r"^Таблица\s+(\d+)", p.text.strip())] if m})
+                       if not p.style.name.lower().startswith(("toc", "содержание"))
+                       for m in [re.match(r"^Таблица\s+(\d+)(?:\s*[–—-]|\s*$)", p.text.strip())] if m})
     for n in cap_nums:
         if not re.search(rf"таблиц[а-я]*\s*{n}\b", full_text):
             issues.append(f"нет ссылки «таблица {n}» в тексте (объект есть, ссылки нет)")
@@ -1268,7 +1269,8 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
                     issues.append(f"таблица {ti} разорвана между страницами "
                                   f"{sorted(p + 1 for p in row_pages)}")
                 cap = next((p.text for p in doc.paragraphs
-                            if re.match(rf"^Таблица\s+{ti}\b", p.text.strip())), None)
+                            if not p.style.name.lower().startswith(("toc", "содержание"))
+                            and re.match(rf"^Таблица\s+{ti}\s*[–—-]", p.text.strip())), None)
                 if cap:
                     cap_page = page_of(cap)
                     if (cap_page is not None and first_row_page is not None
