@@ -137,7 +137,7 @@ def test_table_rows_keep_with_next(tmp_path):
 
 def test_title_template_drops_empty_fields(tmp_path):
     from md2gost import make_template
-    tpl = make_template(tmp_path / "t.docx")
+    assert make_template(tmp_path / "t.docx").exists()
     md = tmp_path / "doc.md"
     md.write_text("---\ntopic: Тема\nwork_type: ОТЧЁТ\ntitle_template: t.docx\n---\n\n# Т\n\nТекст.\n",
                   encoding="utf-8")
