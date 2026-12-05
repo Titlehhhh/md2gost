@@ -948,15 +948,22 @@ class GostBuilder:
 
 
 # ---------------------------------------------------------------- шаблон титула
-def _replace_in_paragraph(p, mapping: dict):
+EMPTY_LABEL_RE = re.compile(
+    r"^(?:Выполнил:?(?:\s*студент\s+группы)?|Проверил:?|Вариант|"
+    r"Тема:?\s*«?»?|по\s+дисциплине\s*«?»?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _replace_in_paragraph(p, mapping: dict) -> bool:
     full = p.text
-    changed = False
+    had = False
     for k, v in mapping.items():
         token = "{{" + k + "}}"
         if token in full:
-            changed = True
-    if not changed:
-        return
+            had = True
+    if not had:
+        return False
     for run in p.runs:
         for k, v in mapping.items():
             token = "{{" + k + "}}"
@@ -972,13 +979,18 @@ def _replace_in_paragraph(p, mapping: dict):
                 r._r.getparent().remove(r._r)
             r = p.add_run(p_text)
             set_run_font(r)
+    return had
 
 
 def open_template(path: Path, mapping: dict):
     """Открывает docx-шаблон, подставляет плейсхолдеры и обрезает тело после титула."""
     doc = Document(str(path))
-    for p in doc.paragraphs:
-        _replace_in_paragraph(p, mapping)
+    for p in list(doc.paragraphs):
+        had = _replace_in_paragraph(p, mapping)
+        if had:
+            text = p.text.strip()
+            if not text or EMPTY_LABEL_RE.match(text) or text.endswith("группы"):
+                p._p.getparent().remove(p._p)
     for table in doc.tables:
         for row in table.rows:
             for cell in row.cells:

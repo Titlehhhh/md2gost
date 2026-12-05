@@ -136,6 +136,19 @@ def test_table_rows_keep_with_next(tmp_path):
     assert table.rows[0].cells[0].paragraphs[0].paragraph_format.keep_with_next
 
 
+def test_title_template_drops_empty_fields(tmp_path):
+    from md2gost import make_template
+    tpl = make_template(tmp_path / "t.docx")
+    md = tmp_path / "doc.md"
+    md.write_text("---\ntopic: Тема\nwork_type: ОТЧЁТ\ntitle_template: t.docx\n---\n\n# Т\n\nТекст.\n",
+                  encoding="utf-8")
+    out, _ = build(md, tmp_path / "out.docx")
+    text = "\n".join(p.text for p in Document(str(out)).paragraphs)
+    assert "Проверил:" not in text
+    assert "студент группы" not in text
+    assert "Тема: «Тема»" in text
+
+
 def test_verify_duplicate_formula_numbers(tmp_path):
     text = ("---\ntitle_page: false\n---\n\n# Т\n\n"
             "$$a=1 \\tag{7}$$\n\n$$b=2 \\tag{7}$$\n")
