@@ -1151,13 +1151,14 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
     if left:
         issues.append(f"не подставлены плейсхолдеры: {left[:3]}")
 
-    # дубли номеров формул
+    # дубли номеров формул (OMML или текстовый фолбэк)
     eqnums = []
     for p in doc.paragraphs:
-        if p._p.findall(".//" + qn("m:oMath")):
-            m = re.search(r"\((\d+)\)\s*$", p.text)
-            if m:
-                eqnums.append(int(m.group(1)))
+        m = re.search(r"\((\d+)\)\s*$", p.text)
+        if not m:
+            continue
+        if p._p.findall(".//" + qn("m:oMath")) or "\t" in p.text:
+            eqnums.append(int(m.group(1)))
     dups = sorted({n for n in eqnums if eqnums.count(n) > 1})
     if dups:
         issues.append(f"повторяются номера формул: {dups}")

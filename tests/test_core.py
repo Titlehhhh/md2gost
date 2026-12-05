@@ -116,10 +116,9 @@ def test_formula_numbering_with_tags(tmp_path):
     doc = Document(str(_build(tmp_path, text)))
     nums = []
     for p in doc.paragraphs:
-        if p._p.findall(".//" + qn("m:oMath")):
-            m = re.search(r"\((\d+)\)\s*$", p.text)
-            if m:
-                nums.append(int(m.group(1)))
+        m = re.search(r"\((\d+)\)\s*$", p.text)
+        if m and ("\t" in p.text or p._p.findall(".//" + qn("m:oMath"))):
+            nums.append(int(m.group(1)))
     assert nums == [1, 5, 6], nums
 
 
