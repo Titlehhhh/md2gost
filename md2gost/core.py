@@ -39,6 +39,7 @@ DEFAULT_META = {
     "heading_numbers": "strip",
     "h1_page_break": False,
     "table_captions": True,
+    "table_keep_together": True,
     "figure_captions": True,
     "formula_numbers": True,
     "latex": True,
@@ -440,7 +441,7 @@ def parse_blocks(lines: list[str]) -> list[dict]:
         i += 1
         while i < n:
             t = lines[i].strip()
-            if (not t or t.startswith(("#", "```", ">", "|", "$")) or
+            if (not t or t.startswith(("#", "```", ">", "|", "$$")) or
                     re.match(r"^(-{3,}|\*{3,}|<!--)", t) or
                     re.match(r"^(\s*)([-*+]|\d+[.)])\s+", lines[i]) or
                     re.match(r"^!\[", t)):
@@ -492,10 +493,14 @@ def collect_labels(blocks: list[dict], meta: dict) -> tuple[dict[str, int], list
         elif t == "formula":
             m = re.search(r"\{#eq:([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)\}", b["text"])
             if meta.get("formula_numbers", True):
-                eq_no += 1
+                tag = re.search(r"\\tag\{(\d+)\}", b["text"])
+                if tag:
+                    eq_no = max(eq_no, int(tag.group(1)))
+                    num = int(tag.group(1))
+                else:
+                    eq_no += 1
+                    num = eq_no
                 if m:
-                    tag = re.search(r"\\tag\{(\d+)\}", b["text"])
-                    num = int(tag.group(1)) if tag else eq_no
                     key = f"eq:{m.group(1)}"
                     if key in labels:
                         errors.append(f"метка @{key} уже занята")
@@ -840,6 +845,12 @@ class GostBuilder:
                 p.paragraph_format.line_spacing = 1.0
                 add_inline(p, txt, size=SIZE_SMALL, latex=self.meta.get("latex", True))
         fix_table(table, widths)
+        if self.meta.get("table_keep_together", True):
+            # не разрывать таблицу между страницами (пока помещается)
+            for row in table.rows[:-1]:
+                for cell in row.cells:
+                    for p in cell.paragraphs:
+                        p.paragraph_format.keep_with_next = True
         if not self.meta.get("table_captions", True):
             return
         self.table_no += 1
@@ -923,8 +934,13 @@ class GostBuilder:
         p.add_run("\t")
         add_formula_inline(p, text, SIZE, self.meta.get("latex", True) and self._omml)
         if self.meta.get("formula_numbers", True):
-            self.formula_no += 1
-            r = p.add_run("\t(" + (num or str(self.formula_no)) + ")")
+            if num:
+                if num.isdigit():
+                    self.formula_no = max(self.formula_no, int(num))
+            else:
+                self.formula_no += 1
+                num = str(self.formula_no)
+            r = p.add_run("\t(" + num + ")")
             set_run_font(r, size=SIZE)
 
     def omml_note(self) -> str:
@@ -1123,6 +1139,17 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
     if left:
         issues.append(f"не подставлены плейсхолдеры: {left[:3]}")
 
+    # дубли номеров формул
+    eqnums = []
+    for p in doc.paragraphs:
+        if p._p.findall(".//" + qn("m:oMath")):
+            m = re.search(r"\((\d+)\)\s*$", p.text)
+            if m:
+                eqnums.append(int(m.group(1)))
+    dups = sorted({n for n in eqnums if eqnums.count(n) > 1})
+    if dups:
+        issues.append(f"повторяются номера формул: {dups}")
+
     # ровно один sectPr и якорь колонтитула
     sect_prs = doc.element.body.findall(qn("w:sectPr"))
     all_sect = doc.element.body.findall(".//" + qn("w:sectPr"))
@@ -1192,6 +1219,42 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
             for i, page in enumerate(pdf):
                 if not page.get_text().strip() and not page.get_images():
                     issues.append(f"PDF: страница {i + 1} пустая")
+
+            # разрывы таблиц между страницами
+            pages_norm = [" ".join(p.get_text().split()).lower() for p in pdf]
+
+            def page_of(text: str):
+                t = " ".join(text.split()).lower()
+                if len(t) < 6:
+                    return None
+                for idx, ptext in enumerate(pages_norm):
+                    if t in ptext:
+                        return idx
+                return None
+
+            for ti, table in enumerate(doc.tables, 1):
+                row_pages = set()
+                first_row_page = None
+                for ri, row in enumerate(table.rows):
+                    txt = " ".join(c.text for c in row.cells)
+                    pg = page_of(txt)
+                    if pg is None:
+                        continue
+                    row_pages.add(pg)
+                    if ri == 0:
+                        first_row_page = pg
+                if len(row_pages) > 1:
+                    issues.append(f"таблица {ti} разорвана между страницами "
+                                  f"{sorted(p + 1 for p in row_pages)}")
+                cap = next((p.text for p in doc.paragraphs
+                            if re.match(rf"^Таблица\s+{ti}\b", p.text.strip())), None)
+                if cap:
+                    cap_page = page_of(cap)
+                    if (cap_page is not None and first_row_page is not None
+                            and cap_page != first_row_page):
+                        issues.append(f"подпись таблицы {ti} на стр. {cap_page + 1}, "
+                                      f"таблица начинается на стр. {first_row_page + 1}")
+
             print(f"PDF: {pdf.page_count} страниц")
         except ImportError:
             pass

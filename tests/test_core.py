@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from docx import Document
+from docx.oxml.ns import qn
 
 from md2gost import build, verify
 from md2gost.core import calc_col_widths, parse_blocks
@@ -107,6 +108,39 @@ def test_parse_blocks_table_and_formula():
     blocks = parse_blocks(["| A | B |", "|---|---|", "| 1 | 2 |", "", "$$x=1$$"])
     assert blocks[0]["type"] == "table"
     assert blocks[1] == {"type": "formula", "text": "x=1"}
+
+
+def test_formula_numbering_with_tags(tmp_path):
+    text = ("---\ntitle_page: false\n---\n\n# Т\n\n"
+            "$$a=1$$\n\n$$b=2 \\tag{5}$$\n\n$$c=3$$\n")
+    doc = Document(str(_build(tmp_path, text)))
+    nums = []
+    for p in doc.paragraphs:
+        if p._p.findall(".//" + qn("m:oMath")):
+            m = re.search(r"\((\d+)\)\s*$", p.text)
+            if m:
+                nums.append(int(m.group(1)))
+    assert nums == [1, 5, 6], nums
+
+
+def test_inline_formula_at_line_start_stays_in_paragraph():
+    blocks = parse_blocks(["$x^2$ плюс текст", "и продолжение."])
+    assert blocks == [{"type": "para", "text": "$x^2$ плюс текст и продолжение."}]
+
+
+def test_table_rows_keep_with_next(tmp_path):
+    text = ("---\ntitle_page: false\n---\n\n# Т\n\nТаблица 1 – Т\n\n"
+            "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n")
+    doc = Document(str(_build(tmp_path, text)))
+    table = doc.tables[0]
+    assert table.rows[0].cells[0].paragraphs[0].paragraph_format.keep_with_next
+
+
+def test_verify_duplicate_formula_numbers(tmp_path):
+    text = ("---\ntitle_page: false\n---\n\n# Т\n\n"
+            "$$a=1 \\tag{7}$$\n\n$$b=2 \\tag{7}$$\n")
+    issues = verify(_build(tmp_path, text))
+    assert any("повторяются номера формул" in i for i in issues)
 
 
 def test_cross_references(tmp_path):

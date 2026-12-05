@@ -22,7 +22,7 @@ md2gost build report.md --pdf
 |---|---|
 | Страница и текст | A4, 30/15/20/20 мм, TNR 14, 1,5, отступ 1,25 см, по ширине, автоперенос |
 | Заголовки | H1 по центру, H2/H3 слева; номера вырезаются, для ВКР — `--numbered-headings` |
-| Таблицы | сетка, фиксированные ширины по содержимому (16,5 см), 12 пт, шапка повторяется |
+| Таблицы | сетка, фиксированные ширины по содержимому (16,5 см), 12 пт, шапка повторяется, строки не разрываются |
 | Рисунки | по центру, ≤ 17,5 см, подпись «Рисунок N – …» снизу |
 | Формулы | LaTeX `$$...$$` → нативная формула Word (OMML), номер справа |
 | Титул | из docx-шаблона с `{{плейсхолдерами}}` или из метаданных |
@@ -102,7 +102,8 @@ md2gost build report.md --pdf
 
 Основные поля: `work_type`, `discipline`, `topic`, `variant`, `student`,
 `group`, `teacher`, `author`, `faculty`, `department`, `direction`, `city`,
-`year`, `toc`, `title_template`, `heading_numbers`, `page_numbers`.
+`year`, `toc`, `title_template`, `heading_numbers`, `page_numbers`,
+`table_keep_together`.
 
 Пример конфигурации — [`examples/university.yaml`](examples/university.yaml).
 
