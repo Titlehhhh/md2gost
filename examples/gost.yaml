@@ -1,0 +1,7 @@
+# пример проектного конфига: положи рядом с .md как gost.yaml
+# приоритет: дефолты < ~/.config/md2gost/gost.yaml < gost.yaml < front matter
+
+work_type: "ОТЧЁТ ПО ЛАБОРАТОРНОЙ РАБОТЕ"
+discipline: "Информационные технологии"
+variant: ""
+toc: false

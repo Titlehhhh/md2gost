@@ -1,0 +1,29 @@
+name: Bug report
+description: Что-то сломалось при сборке или проверке документа
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Что произошло
+      description: Команда, ожидаемый и фактический результат.
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Окружение
+      description: ОС, версия Python, `md2gost --version`, есть ли Microsoft Word.
+    validations:
+      required: true
+  - type: textarea
+    id: md
+    attributes:
+      label: Минимальный .md
+      description: Без личных данных. Хватит 5–10 строк, на которых воспроизводится.
+  - type: textarea
+    id: log
+    attributes:
+      label: Вывод
+      description: Полный вывод команды, включая замечания `verify`.
+      render: shell

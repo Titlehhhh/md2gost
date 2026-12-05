@@ -1,0 +1,26 @@
+# Дефолты md2gost. Скопируй в ~/.config/md2gost/gost.yaml или в gost.yaml
+# рядом с .md и меняй под себя. Front matter в .md важнее этого файла.
+
+author: ""
+university_lines:
+  - "МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ"
+  - "РОССИЙСКОЙ ФЕДЕРАЦИИ"
+  - "Федеральное государственное автономное"
+  - "образовательное учреждение высшего образования"
+  - "«Название университета»"
+faculty: "Факультет"
+department: "Кафедра"
+direction: "Направление: 00.00.00 — Название"
+city: ""
+student: ""
+group: ""
+teacher: ""
+
+toc: false
+page_numbers: true
+heading_numbers: strip
+h1_page_break: false
+table_captions: true
+figure_captions: true
+formula_numbers: true
+latex: true

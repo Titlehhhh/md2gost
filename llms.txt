@@ -1,0 +1,33 @@
+# md2gost
+
+> Markdown → docx/PDF по ГОСТ 7.32-2017: поля, шрифты, таблицы, рисунки,
+> формулы (OMML), титул из шаблона, содержание, самопроверка.
+
+## Install
+
+```bash
+pip install git+https://github.com/Titlehhhh/md2gost
+```
+
+## Use
+
+```bash
+md2gost new report.md --type lab
+md2gost build report.md --pdf
+md2gost verify report.docx --json
+```
+
+## Docs
+
+- README: https://github.com/Titlehhhh/md2gost#readme
+- CLI: `md2gost --help`
+- Markdown syntax and config: README sections
+- Agent skill: https://github.com/Titlehhhh/md2gost/blob/main/skills/md2gost/SKILL.md
+- Agent rules: https://github.com/Titlehhhh/md2gost/blob/main/AGENTS.md
+- Examples: https://github.com/Titlehhhh/md2gost/tree/main/examples
+
+## Limits
+
+- PDF and automatic TOC update require Windows + Microsoft Word.
+- No merged cells, footnotes, multi-column layout.
+- Not published to PyPI (name `md2gost` is taken by another project).

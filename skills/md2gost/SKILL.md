@@ -1,0 +1,52 @@
+---
+name: md2gost
+description: 'Сборка docx и PDF по ГОСТ 7.32-2017 из Markdown одной командой. Использовать, когда нужно сделать или пересобрать учебный документ: лабораторную, практику, кейс, реферат, отчёт, ВКР. Триггеры: «собери docx», «сделай по ГОСТу», «md в word», «оформи отчёт», «собери pdf», «пересобери документ».'
+---
+
+# md2gost
+
+Markdown → docx/PDF по ГОСТ 7.32-2017. Текст работы пишется в `.md`,
+документ собирается командой, а не руками через python-docx.
+
+## Порядок работы
+
+1. Создай заготовку: `md2gost new report.md --type lab` (или `practice`,
+   `case`, `report`, `vkr-chapter`).
+2. Заполни YAML front matter: `work_type`, `discipline`, `topic`, `variant`,
+   при необходимости `toc: true`.
+3. Собери: `md2gost build report.md --pdf`.
+4. Разбери вывод самопроверки и правь `.md`, а не docx.
+
+## Команды
+
+```
+md2gost build report.md --pdf
+md2gost build report.md --numbered-headings   # ВКР
+md2gost verify report.docx --json --vkr
+md2gost template title.docx                   # шаблон титула с {{...}}
+md2gost new report.md --type lab|practice|case|report|vkr-chapter|lab-shvarc
+md2gost info
+```
+
+## Что уже сделано за тебя
+
+- A4, поля 30/15/20/20, Times New Roman 14, интервал 1,5, отступ 1,25 см.
+- Заголовки без номеров (ВКР — флаг), H1 по центру.
+- Таблицы 12 пт, ширины по содержимому, подпись «Таблица N – …» сверху.
+- Рисунки по центру, подпись снизу, высота ≤ 17,5 см.
+- Формулы LaTeX в нативные формулы Word (нужен Office).
+- Титул, содержание (поле TOC), нумерация страниц, PDF.
+
+## Ограничения
+
+- PDF и обновление TOC — только Windows + Microsoft Word.
+- На Linux/macOS собирается docx, поля обновляются при открытии в Word.
+- Формулы без Office вставляются текстом (с предупреждением).
+
+## Чего не делать
+
+- Не править docx после сборки: правка — в `.md`, потом пересборка.
+- Не собирать при открытом docx в Word: закрой файл (на Windows —
+  `Stop-Process -Name WINWORD -Force`).
+- Не добавлять разделы, которых нет в методичке.
+- Не считать «Проверка пройдена» приёмкой: открой PDF глазами.

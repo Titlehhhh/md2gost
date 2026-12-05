@@ -1,0 +1,15 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff check
+        entry: ruff
+        language: system
+        args: [check, --fix]
+        types: [python]
+      - id: pytest
+        name: pytest
+        entry: pytest
+        language: system
+        args: [-q]
+        pass_filenames: false
