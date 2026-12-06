@@ -488,3 +488,115 @@ def test_include_does_not_glue_into_paragraph(tmp_path):
     assert blocks[0]["text"] == "Текст."
     assert blocks[2]["text"] == "Ещё текст."
 
+
+# ---------------------------------------------------------------- ссылки
+LINK_URL = "https://github.com/Titlehhhh/lab17-rabbitmq-clickhouse"
+
+
+def _document_xml(path: Path) -> str:
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        return z.read("word/document.xml").decode("utf-8")
+
+
+def _hyperlink_targets(path: Path) -> set[str]:
+    import xml.etree.ElementTree as ET
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("word/_rels/document.xml.rels"))
+    ns = {"r": "http://schemas.openxmlformats.org/package/2006/relationships"}
+    return {rel.get("Target") for rel in root.findall("r:Relationship", ns)
+            if rel.get("Type", "").endswith("/hyperlink")}
+
+
+def test_markdown_link_becomes_hyperlink(tmp_path):
+    text = f"---\ntitle_page: false\n---\n\n# Т\n\nСайт [GitHub]({LINK_URL}).\n"
+    path = _build(tmp_path, text)
+    xml = _document_xml(path)
+    assert "<w:hyperlink " in xml
+    assert 'r:id="' in xml
+    assert "GitHub" in xml
+    assert LINK_URL in _hyperlink_targets(path)
+    doc = Document(str(path))
+    para = next(p for p in doc.paragraphs if "GitHub" in p.text)
+    assert [hl.address for hl in para.hyperlinks] == [LINK_URL]
+    assert para.text == "Сайт GitHub."
+
+
+def test_bare_url_becomes_hyperlink(tmp_path):
+    text = f"---\ntitle_page: false\n---\n\n# Т\n\nАдрес {LINK_URL} в тексте.\n"
+    path = _build(tmp_path, text)
+    assert "<w:hyperlink " in _document_xml(path)
+    assert _hyperlink_targets(path) == {LINK_URL}
+    para = next(p for p in Document(str(path)).paragraphs if "Адрес" in p.text)
+    assert para.hyperlinks[0].text == LINK_URL
+    assert para.text == f"Адрес {LINK_URL} в тексте."
+
+
+def test_url_trailing_punctuation_not_in_link(tmp_path):
+    base = "https://example.com/path"
+    text = (f"---\ntitle_page: false\n---\n\n# Т\n\n"
+            f"Смотри {base}, затем ({base}) и точку {base}.\n")
+    path = _build(tmp_path, text)
+    para = next(p for p in Document(str(path)).paragraphs if "Смотри" in p.text)
+    assert [hl.address for hl in para.hyperlinks] == [base, base, base]
+    assert para.text == f"Смотри {base}, затем ({base}) и точку {base}."
+    assert _hyperlink_targets(path) == {base}
+
+
+def test_code_block_has_no_hyperlink(tmp_path):
+    text = (f"---\ntitle_page: false\n---\n\n# Т\n\n```\ncurl {LINK_URL}\n"
+            f"[x]({LINK_URL})\n```\n")
+    path = _build(tmp_path, text)
+    assert "<w:hyperlink " not in _document_xml(path)
+    assert _hyperlink_targets(path) == set()
+    code = [p.text for p in Document(str(path)).paragraphs if p.style.name == "Code"]
+    assert code == [f"curl {LINK_URL}", f"[x]({LINK_URL})"]
+
+
+def test_include_block_has_no_hyperlink(tmp_path):
+    (tmp_path / "conf.yml").write_text(f"url: {LINK_URL}\n", encoding="utf-8")
+    md = _include_md(tmp_path, "!include conf.yml")
+    out, _ = build(md, tmp_path / "out.docx")
+    assert "<w:hyperlink " not in _document_xml(out)
+
+
+def test_table_cell_hyperlink(tmp_path):
+    text = (f"---\ntitle_page: false\n---\n\n# Т\n\nТаблица 1 – Данные\n\n"
+            f"| Ссылка | Значение |\n|---|---|\n| {LINK_URL} | 1 |\n")
+    path = _build(tmp_path, text)
+    doc = Document(str(path))
+    cell = doc.tables[0].cell(1, 0)
+    assert [hl.address for hl in cell.paragraphs[0].hyperlinks] == [LINK_URL]
+    run = cell.paragraphs[0].hyperlinks[0].runs[0]
+    assert run.font.name == "Times New Roman"
+    assert round(run.font.size.pt) == 12  # кегль таблицы, а не тела
+
+
+def test_heading_and_figure_caption_hyperlink(tmp_path):
+    (tmp_path / "pic.png").write_bytes(_tiny_png())
+    text = (f"---\ntitle_page: false\n---\n\n# Раздел [сайт]({LINK_URL})\n\n"
+            f"См. рисунок 1.\n\n![Схема {LINK_URL}](pic.png){{#fig:s width=3cm}}\n")
+    path = _build(tmp_path, text)
+    doc = Document(str(path))
+    head = next(p for p in doc.paragraphs if p.style.name == "Heading 1")
+    assert [hl.address for hl in head.hyperlinks] == [LINK_URL]
+    cap = next(p for p in doc.paragraphs if p.text.startswith("Рисунок 1"))
+    assert [hl.address for hl in cap.hyperlinks] == [LINK_URL]
+    assert cap.text == f"Рисунок 1 – Схема {LINK_URL}"
+
+
+def test_pdf_links_are_clickable(tmp_path):
+    import pytest
+    md = tmp_path / "link.md"
+    md.write_text(f"---\ntitle_page: false\n---\n\n# Т\n\nАдрес {LINK_URL}.\n",
+                  encoding="utf-8")
+    _, pdf = build(md, tmp_path / "link.docx", pdf=True)
+    if pdf is None or not pdf.exists():
+        pytest.skip("PDF не собран: нет Word")
+    fitz = pytest.importorskip("fitz")
+    doc = fitz.open(str(pdf))
+    uris = [link.get("uri") for page in doc for link in page.get_links()
+            if link.get("uri")]
+    assert LINK_URL in uris, uris
+

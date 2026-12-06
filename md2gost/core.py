@@ -17,11 +17,14 @@ from pathlib import Path
 
 import yaml
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
+from docx.text.run import Run
 
 from .omml import latex_to_omml, omml_available
 from .styles import DEFAULT_STYLES, load_styles, read_yaml
@@ -73,6 +76,13 @@ DEFAULT_META = {
 INLINE_RE = re.compile(
     r"(\*\*.+?\*\*|__.+?__|\*[^*\n]+?\*|`[^`\n]+?`|~~.+?~~|\$[^$\n]+?\$|\[[^\]]+\]\([^)]+\))"
 )
+# голый адрес: только http(s)://, хвостовая пунктуация отрезается отдельно
+URL_RE = re.compile(r"https?://[^\s<>\"'«»]+", re.IGNORECASE)
+_MD_LINK_RE = re.compile(r"\[[^\]]+\]\([^)]+\)")
+_TRAIL_PUNCT = ".,;:!?…"
+_TRAIL_QUOTES = "\"'»”’"
+_CLOSERS = {")": "(", "]": "[", "}": "{", ">": "<"}
+HYPERLINK_COLOR = RGBColor(0x05, 0x63, 0xC1)
 CAPTION_RE = re.compile(r"^(?:Таблица|Рисунок)\s*[\d.]*\s*[–—-]?\s*")
 CONFIG_FILES = ("gost.yaml", "gost.yml", ".gost.yaml")
 
@@ -393,6 +403,76 @@ def _inline_config(inline: dict | None) -> dict:
             "bold": cfg.get("bold", False)}
 
 
+def trim_url(url: str) -> str:
+    """Срезает хвостовую пунктуацию: точка/запятая/скобка не часть адреса."""
+    while url:
+        ch = url[-1]
+        if ch in _TRAIL_PUNCT or ch in _TRAIL_QUOTES:
+            url = url[:-1]
+            continue
+        if ch in _CLOSERS and url.count(ch) > url.count(_CLOSERS[ch]):
+            url = url[:-1]
+            continue
+        break
+    return url
+
+
+def has_link(text: str) -> bool:
+    """Есть ли в тексте markdown-ссылка или голый http(s)-адрес."""
+    return bool(_MD_LINK_RE.search(text) or URL_RE.search(text))
+
+
+def hyperlink_style(doc):
+    """Стиль «Hyperlink» из шаблона, иначе None (тогда красим run вручную)."""
+    try:
+        st = doc.styles["Hyperlink"]
+        if st.type == WD_STYLE_TYPE.CHARACTER:
+            return st
+    except KeyError:
+        pass
+    return None
+
+
+def add_hyperlink(paragraph, url: str, text: str, size: int = SIZE,
+                  bold: bool = False, font: str = FONT):
+    """Run-ссылка с relationship: w:hyperlink + r:id (reltype hyperlink)."""
+    r_id = paragraph.part.relate_to(url, RT.HYPERLINK, is_external=True)
+    hl = OxmlElement("w:hyperlink")
+    hl.set(qn("r:id"), r_id)
+    paragraph._p.append(hl)
+    r = OxmlElement("w:r")
+    hl.append(r)
+    run = Run(r, paragraph)
+    run.text = text
+    styled = hyperlink_style(paragraph.part.document)
+    if styled is not None:
+        run.style = styled.name
+    # кегль и гарнитуру ставим явно: размер в таблицах/подписях не должен «ехать»
+    set_run_font(run, name=font, size=size, bold=bold or None)
+    if styled is None:
+        run.font.color.rgb = HYPERLINK_COLOR
+        run.font.underline = True
+    return run
+
+
+def add_text_with_links(paragraph, text: str, size: int = SIZE, bold: bool = False,
+                        font: str = FONT):
+    """Обычный текст, в котором голые http(s)-адреса становятся ссылками."""
+    pos = 0
+    for m in URL_RE.finditer(text):
+        url = trim_url(m.group(0))
+        if not url:
+            continue
+        if m.start() > pos:
+            r = paragraph.add_run(text[pos:m.start()])
+            set_run_font(r, name=font, size=size, bold=bold or None)
+        add_hyperlink(paragraph, url, url, size=size, bold=bold, font=font)
+        pos = m.start() + len(url)
+    if pos < len(text):
+        r = paragraph.add_run(text[pos:])
+        set_run_font(r, name=font, size=size, bold=bold or None)
+
+
 def add_inline(paragraph, text: str, size: int = SIZE, base_bold: bool = False,
                latex: bool = True, inline: dict | None = None):
     cfg = _inline_config(inline)
@@ -424,14 +504,19 @@ def add_inline(paragraph, text: str, size: int = SIZE, base_bold: bool = False,
             add_formula_inline(paragraph, tok[1:-1], size, latex)
         elif tok.startswith("[") and "](" in tok:
             label = tok[1:tok.index("]")]
-            r = paragraph.add_run(label)
-            set_run_font(r, size=size, bold=base_bold)
+            url = tok[tok.index("](") + 2:-1].strip()
+            if url.startswith("<") and url.endswith(">"):
+                url = url[1:-1].strip()
+            if url:
+                add_hyperlink(paragraph, url, label, size=size, bold=base_bold)
+            else:
+                r = paragraph.add_run(label)
+                set_run_font(r, size=size, bold=base_bold)
         elif tok.startswith("*") and tok.endswith("*") and len(tok) > 2:
             r = paragraph.add_run(tok[1:-1])
             set_run_font(r, size=size, italic=True, bold=base_bold)
         else:
-            r = paragraph.add_run(tok)
-            set_run_font(r, size=size, bold=base_bold or None)
+            add_text_with_links(paragraph, tok, size=size, bold=base_bold)
 
 
 def add_formula_inline(paragraph, latex: str, size: int = SIZE, use_omml: bool = True):
@@ -806,6 +891,7 @@ class GostBuilder:
         if self.meta.get("page_numbers", True):
             self._footer_pagenum(sec)
         self._fix_aux_styles()
+        self._ensure_hyperlink_style()
         fix_theme_fonts(doc, self.font_body)
         set_embed_fonts(doc, self.styles.get("export", {}).get("embed_fonts", True))
 
@@ -816,6 +902,31 @@ class GostBuilder:
         props.last_modified_by = props.author
         props.comments = ""
         props.category = ""
+
+    def _ensure_hyperlink_style(self):
+        """Символьный стиль «Hyperlink»: TNR, кегль тела, синий + подчёркивание."""
+        doc = self.doc
+        try:
+            st = doc.styles["Hyperlink"]
+        except KeyError:
+            st = doc.styles.add_style("Hyperlink", WD_STYLE_TYPE.CHARACTER)
+        # шаблон мог принести абзацный стиль с таким именем — не трогаем его
+        if st.type != WD_STYLE_TYPE.CHARACTER:
+            return
+        st.font.name = self.font_body
+        st.font.size = Pt(self.size_body)
+        st.font.color.rgb = HYPERLINK_COLOR
+        st.font.underline = True
+        rpr = st.element.get_or_add_rPr()
+        rf = rpr.find(qn("w:rFonts"))
+        if rf is None:
+            rf = _el("w:rFonts")
+            rpr.insert(0, rf)
+        for attr in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+            rf.set(qn(attr), self.font_body)
+        for attr in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+            if rf.get(qn(attr)) is not None:
+                del rf.attrib[qn(attr)]
 
     def _fix_aux_styles(self):
         """Убирает theme-шрифты у всех стилей: иначе Word подставляет Calibri."""
@@ -868,6 +979,9 @@ class GostBuilder:
             if italic:
                 for r in p.runs:
                     r.font.italic = True
+                for hl in getattr(p, "hyperlinks", []):
+                    for r in hl.runs:
+                        r.font.italic = True
         return p
 
     def pagebreak(self):
@@ -974,9 +1088,16 @@ class GostBuilder:
                     text = strip_number(text)
                 if b["level"] == 1 and m.get("h1_page_break"):
                     self.pagebreak()
-                hp = self.doc.add_paragraph(text, style=f"Heading {b['level']}")
+                hp = self.doc.add_paragraph(style=f"Heading {b['level']}")
                 self._take_break(hp)
                 no_autohyphens(hp._p)
+                if has_link(text):
+                    hc = self.styles["headings"][f"h{b['level']}"]
+                    add_inline(hp, text, size=hc.get("size", self.size_body),
+                               base_bold=bool(hc.get("bold", True)),
+                               latex=False, inline=self.inline)
+                else:
+                    hp.add_run(text)
             elif t == "para":
                 text = LABEL_RE.sub("", b["text"]).strip()
                 nxt = blocks[idx + 1]["type"] if idx + 1 < len(blocks) else None
@@ -1079,14 +1200,19 @@ class GostBuilder:
         new = f"{kind} {num}" + (f" – {body}" if body else "")
         for r in list(p.runs):
             r._r.getparent().remove(r._r)
+        for hl in p._p.findall(qn("w:hyperlink")):
+            p._p.remove(hl)
         # подпись таблицы выравнивается по objects.table_caption_align (по умолчанию справа)
         p.alignment = (self._caption_align() if kind == "Таблица"
                        else WD_ALIGN_PARAGRAPH.CENTER)
         p.paragraph_format.first_line_indent = Cm(0)
         p.paragraph_format.line_spacing = 1.0
         p.paragraph_format.keep_with_next = True
-        r = p.add_run(new)
-        set_run_font(r, name=self.font_body, size=SIZE_SMALL)
+        if has_link(new):
+            add_inline(p, new, size=SIZE_SMALL, latex=False, inline=self.inline)
+        else:
+            r = p.add_run(new)
+            set_run_font(r, name=self.font_body, size=SIZE_SMALL)
 
     def render_image(self, b, base_dir: Path):
         src = Path(b["src"])
@@ -1127,8 +1253,14 @@ class GostBuilder:
             cap.paragraph_format.first_line_indent = Cm(0)
             cap.paragraph_format.line_spacing = 1.0
             cap.paragraph_format.space_after = Pt(0)
-            r = cap.add_run(f"Рисунок {self.figure_no} – {alt}")
-            set_run_font(r, name=self.font_body, size=SIZE_SMALL)
+            prefix = f"Рисунок {self.figure_no} – "
+            if has_link(alt):
+                r = cap.add_run(prefix)
+                set_run_font(r, name=self.font_body, size=SIZE_SMALL)
+                add_inline(cap, alt, size=SIZE_SMALL, latex=False, inline=self.inline)
+            else:
+                r = cap.add_run(prefix + alt)
+                set_run_font(r, name=self.font_body, size=SIZE_SMALL)
 
     def render_formula(self, text):
         text = LABEL_RE.sub("", text).strip()
