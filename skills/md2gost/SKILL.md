@@ -31,11 +31,35 @@ md2gost info
 ## Что уже сделано за тебя
 
 - A4, поля 30/15/20/20, Times New Roman 14, интервал 1,5, отступ 1,25 см.
+- Профили шрифтов `gost` / `jetbrains` / `consolas`, шрифты встраиваются в docx.
 - Заголовки без номеров (ВКР — флаг), H1 по центру.
 - Таблицы 12 пт, ширины по содержимому, подпись «Таблица N – …» сверху, справа.
 - Рисунки по центру, подпись снизу, высота ≤ 17,5 см.
 - Формулы LaTeX в нативные формулы Word (нужен Office).
 - Титул, содержание (поле TOC), нумерация страниц, PDF.
+
+## Оформление и профили
+
+Шрифты, кегли и отступы — в конфиге, не в коде. Приоритет: встроенные значения
+< `profile` < `gost.yaml` рядом с `.md` (иначе `~/.config/md2gost/gost.yaml`)
+< `styles:` во front matter.
+
+Профили: `gost` (TNR 14, Courier New 11/13), `jetbrains` (JetBrains Mono 11/13),
+`consolas` (Consolas 12/14). Пример:
+
+```yaml
+styles:
+  profile: jetbrains
+  fonts:
+    body: {name: "Times New Roman", size: 14}
+  objects:
+    table_caption_align: right
+  export:
+    embed_fonts: true
+```
+
+Шрифты встраиваются в docx (`export.embed_fonts`, по умолчанию `true`).
+Неизвестный ключ или кривой YAML — ошибка с файлом/строкой и ненулевым кодом.
 
 ## Код из файлов репозитория
 

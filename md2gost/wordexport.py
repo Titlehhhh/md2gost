@@ -54,18 +54,26 @@ def _split_tables_on_page_breaks(doc) -> int:
     return total
 
 
-def add_continuation_paragraphs(path: Path) -> int:
+def add_continuation_paragraphs(path: Path, caption_align: str = "right") -> int:
     """Вставляет «Продолжение таблицы N» между частями разрезанной таблицы.
 
     Word после SplitTable оставляет пустой абзац между частями — используем его,
-    а если части стоят вплотную, добавляем абзац.
+    а если части стоят вплотную, добавляем абзац. Выравнивание — как у подписи
+    таблицы (по умолчанию справа).
     """
     import copy as _copy
 
     from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml.ns import qn
     from docx.shared import Cm, Pt
     from docx.text.paragraph import Paragraph
+
+    align = {
+        "left": WD_ALIGN_PARAGRAPH.LEFT,
+        "center": WD_ALIGN_PARAGRAPH.CENTER,
+        "right": WD_ALIGN_PARAGRAPH.RIGHT,
+    }.get(caption_align, WD_ALIGN_PARAGRAPH.RIGHT)
 
     doc = Document(str(path))
     body = doc.element.body
@@ -79,6 +87,7 @@ def add_continuation_paragraphs(path: Path) -> int:
         p = Paragraph(p_el, doc)
         for r in list(p.runs):
             r._r.getparent().remove(r._r)
+        p.alignment = align
         p.paragraph_format.first_line_indent = Cm(0)
         p.paragraph_format.line_spacing = 1.0
         p.paragraph_format.space_before = Pt(0)
@@ -148,20 +157,47 @@ def add_continuation_paragraphs(path: Path) -> int:
 
 
 def _open(word, path: str):
-    return word.Documents.Open(path, ReadOnly=False, AddToRecentFiles=False)
+    doc = word.Documents.Open(path, ReadOnly=False, AddToRecentFiles=False)
+    if doc is None:
+        raise RuntimeError("Word не вернул документ (Documents.Open → None)")
+    return doc
 
 
-def main() -> int:
-    docx_path = Path(sys.argv[1]).resolve()
-    pdf_path = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 and sys.argv[2] else None
-    continuation = (sys.argv[3] != "0") if len(sys.argv) > 3 else True
+def _close(doc) -> None:
+    if doc is None:
+        return
+    try:
+        doc.Close(0)
+    except Exception:
+        pass
 
+
+def _kill_stale_word() -> None:
+    """Закрывает зависшие процессы Word перед экспортом."""
+    import subprocess
+    if sys.platform != "win32":
+        return
+    subprocess.run(["taskkill", "/F", "/IM", "WINWORD.EXE"], capture_output=True)
+
+
+def _friendly_error(exc: Exception) -> str:
+    return (
+        f"Word COM не смог собрать PDF: {exc}\n"
+        "Подсказка: проверьте, что установлен Microsoft Word, закройте все окна Word "
+        "и повторите сборку. docx остался целым — поля можно обновить вручную."
+    )
+
+
+def _export_pass(docx_path: Path, pdf_path: Path | None, continuation: bool,
+                 caption_align: str, embed_fonts: bool) -> None:
     from win32com.client import dynamic
 
-    word = dynamic.Dispatch("Word.Application")
-    word.Visible = False
-    word.DisplayAlerts = 0
+    word = None
+    doc = None
     try:
+        word = dynamic.Dispatch("Word.Application")
+        word.Visible = False
+        word.DisplayAlerts = 0
         if continuation:
             for _ in range(5):
                 doc = _open(word, str(docx_path))
@@ -170,10 +206,11 @@ def main() -> int:
                     splits = _split_tables_on_page_breaks(doc)
                     doc.Save()
                 finally:
-                    doc.Close(False)
+                    _close(doc)
+                    doc = None
                 if splits == 0:
                     break
-                if add_continuation_paragraphs(docx_path) == 0:
+                if add_continuation_paragraphs(docx_path, caption_align) == 0:
                     break
         doc = _open(word, str(docx_path))
         try:
@@ -192,18 +229,46 @@ def main() -> int:
                         pass
             except Exception:
                 pass
+            if embed_fonts:
+                try:
+                    doc.EmbedTrueTypeFonts = True
+                except Exception as e:  # noqa: BLE001
+                    print(f"! Word не смог включить встраивание шрифтов: {e}", file=sys.stderr)
             doc.Repaginate()
             doc.Save()
             if pdf_path:
                 doc.ExportAsFixedFormat(str(pdf_path), 17)
         finally:
-            doc.Close(False)
-        return 0
+            _close(doc)
+            doc = None
     finally:
+        _close(doc)
+        if word is not None:
+            try:
+                word.Quit()
+            except Exception:
+                pass
+
+
+def main() -> int:
+    docx_path = Path(sys.argv[1]).resolve()
+    pdf_path = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 and sys.argv[2] else None
+    continuation = (sys.argv[3] != "0") if len(sys.argv) > 3 else True
+    caption_align = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else "right"
+    embed_fonts = (sys.argv[5] != "0") if len(sys.argv) > 5 else True
+
+    try:
+        _export_pass(docx_path, pdf_path, continuation, caption_align, embed_fonts)
+        return 0
+    except Exception as first:  # noqa: BLE001
+        # один повтор после принудительного закрытия зависшего Word
+        _kill_stale_word()
         try:
-            word.Quit()
-        except Exception:
-            pass
+            _export_pass(docx_path, pdf_path, continuation, caption_align, embed_fonts)
+            return 0
+        except Exception as second:  # noqa: BLE001
+            print(_friendly_error(second) + f"\nПервая попытка: {first}", file=sys.stderr)
+            return 1
 
 
 if __name__ == "__main__":

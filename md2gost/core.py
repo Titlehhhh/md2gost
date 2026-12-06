@@ -24,6 +24,7 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 
 from .omml import latex_to_omml, omml_available
+from .styles import DEFAULT_STYLES, load_styles, read_yaml
 
 FONT = "Times New Roman"
 SIZE = 14
@@ -107,13 +108,7 @@ def _read_text(path: Path) -> str:
 
 
 def _read_yaml(path: Path) -> dict:
-    try:
-        data = yaml.safe_load(_read_text(path))
-    except SystemExit:
-        raise
-    except yaml.YAMLError as e:
-        raise SystemExit(f"Ошибка в YAML-конфиге {path}:\n{e}")
-    return data if isinstance(data, dict) else {}
+    return read_yaml(path)
 
 
 def load_config(md_dir: Path) -> dict:
@@ -292,6 +287,20 @@ def fix_theme_fonts(doc, name: str = FONT):
                                         encoding="UTF-8", standalone=True)
 
 
+def set_embed_fonts(doc, enabled: bool = True):
+    """Включает встраивание TrueType-шрифтов в docx (w:embedTrueTypeFonts)."""
+    settings = doc.settings.element
+    el = settings.find(qn("w:embedTrueTypeFonts"))
+    if not enabled:
+        if el is not None:
+            settings.remove(el)
+        return
+    if el is None:
+        el = _el("w:embedTrueTypeFonts")
+        settings.append(el)
+    el.set(qn("w:val"), "true")
+
+
 def calc_col_widths(header: list[str], rows: list[list[str]], total: float = TEXT_WIDTH_CM) -> list[float]:
     """Ширины колонок по содержимому: длинное слово не рвётся, сумма ровно total."""
     ncols = len(header)
@@ -377,8 +386,23 @@ def fix_table(table, widths_cm: list[float]):
 
 
 # ---------------------------------------------------------------- inline
+def _inline_config(inline: dict | None) -> dict:
+    cfg = (DEFAULT_STYLES["fonts"]["inline"] if inline is None else inline)
+    return {"name": cfg.get("name", "Courier New"),
+            "size": cfg.get("size"),
+            "bold": cfg.get("bold", False)}
+
+
 def add_inline(paragraph, text: str, size: int = SIZE, base_bold: bool = False,
-               latex: bool = True):
+               latex: bool = True, inline: dict | None = None):
+    cfg = _inline_config(inline)
+
+    def code_size() -> float:
+        # в мелких абзацах (таблицы) инлайн-код остаётся на 1 пт меньше текста
+        if cfg["size"] is not None and size >= cfg["size"]:
+            return cfg["size"]
+        return size - 1
+
     for tok in INLINE_RE.split(text):
         if not tok:
             continue
@@ -390,7 +414,8 @@ def add_inline(paragraph, text: str, size: int = SIZE, base_bold: bool = False,
             set_run_font(r, size=size, bold=True)
         elif tok.startswith("`") and tok.endswith("`"):
             r = paragraph.add_run(tok[1:-1])
-            set_run_font(r, name="Courier New", size=size - 1)
+            set_run_font(r, name=cfg["name"], size=code_size(),
+                         bold=cfg["bold"] or None)
         elif tok.startswith("~~") and tok.endswith("~~"):
             r = paragraph.add_run(tok[2:-2])
             set_run_font(r, size=size)
@@ -698,8 +723,15 @@ def lint(md_path, meta: dict | None = None) -> list[str]:
 
 # ---------------------------------------------------------------- builder
 class GostBuilder:
-    def __init__(self, meta: dict, base_doc=None):
+    def __init__(self, meta: dict, base_doc=None, styles: dict | None = None):
         self.meta = meta
+        self.styles = styles or DEFAULT_STYLES
+        self.font_body = self.styles["fonts"]["body"]["name"]
+        self.size_body = self.styles["fonts"]["body"]["size"]
+        self.font_code = self.styles["fonts"]["code"]["name"]
+        self.size_code = self.styles["fonts"]["code"]["size"]
+        self.inline = self.styles["fonts"]["inline"]
+        self.table_caption_align = self.styles["objects"].get("table_caption_align", "right")
         self.doc = base_doc or Document()
         self.table_no = 0
         self.figure_no = 0
@@ -721,16 +753,19 @@ class GostBuilder:
         sec.footer_distance = Cm(1.0)
 
         normal = doc.styles["Normal"]
-        style_font(normal, FONT, SIZE)
+        style_font(normal, self.font_body, self.size_body)
         set_style_paragraph(normal)
 
-        for lvl, align, first, bold, italic, before, after in (
-            (1, WD_ALIGN_PARAGRAPH.CENTER, Cm(0), True, False, 18, 12),
-            (2, WD_ALIGN_PARAGRAPH.LEFT, Cm(1.25), True, False, 12, 8),
-            (3, WD_ALIGN_PARAGRAPH.LEFT, Cm(1.25), True, True, 12, 8),
-        ):
+        for lvl in (1, 2, 3):
+            hc = self.styles["headings"][f"h{lvl}"]
+            align = WD_ALIGN_PARAGRAPH.CENTER if lvl == 1 else WD_ALIGN_PARAGRAPH.LEFT
+            first = Cm(0) if lvl == 1 else Cm(1.25)
+            bold = bool(hc.get("bold", True))
+            italic = bool(hc.get("italic", False))
+            before = hc.get("space_before", 12)
+            after = hc.get("space_after", 8)
             st = doc.styles[f"Heading {lvl}"]
-            style_font(st, FONT, SIZE, bold=bold)
+            style_font(st, self.font_body, hc.get("size", self.size_body), bold=bold)
             st.font.italic = italic
             st.font.color.rgb = RGBColor(0, 0, 0)
             set_style_paragraph(st, align=align, first_line=first, spacing=1.5,
@@ -747,13 +782,13 @@ class GostBuilder:
             cap = doc.styles["Caption"]
         except KeyError:
             cap = doc.styles.add_style("Caption", 1)
-        style_font(cap, FONT, SIZE_SMALL)
+        style_font(cap, self.font_body, SIZE_SMALL)
         set_style_paragraph(cap, align=WD_ALIGN_PARAGRAPH.LEFT, first_line=Cm(0),
                             spacing=1.0, before=0, after=0)
         cap.font.italic = False
         cap.font.bold = False
 
-        # стиль кода: Courier New и никаких автопереносов/инлайн-разметки
+        # стиль кода: моноширинный из конфига, без автопереносов и inline-разметки
         self.code_style = "Code"
         try:
             code = doc.styles["Code"]
@@ -762,7 +797,7 @@ class GostBuilder:
                 code = doc.styles.add_style("Code Block", 1)
         except KeyError:
             code = doc.styles.add_style("Code", 1)
-        style_font(code, "Courier New", 11)
+        style_font(code, self.font_code, self.size_code)
         set_style_paragraph(code, align=WD_ALIGN_PARAGRAPH.LEFT, first_line=Cm(0),
                             spacing=1.0, before=0, after=0)
         no_autohyphens(code.element)
@@ -771,7 +806,8 @@ class GostBuilder:
         if self.meta.get("page_numbers", True):
             self._footer_pagenum(sec)
         self._fix_aux_styles()
-        fix_theme_fonts(doc)
+        fix_theme_fonts(doc, self.font_body)
+        set_embed_fonts(doc, self.styles.get("export", {}).get("embed_fonts", True))
 
         props = doc.core_properties
         props.author = self.meta.get("author") or "Автор"
@@ -795,7 +831,7 @@ class GostBuilder:
                     if rf.get(qn(attr)) is not None:
                         del rf.attrib[qn(attr)]
                 for attr in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
-                    rf.set(qn(attr), FONT)
+                    rf.set(qn(attr), self.font_body)
             except Exception:
                 continue
 
@@ -810,11 +846,12 @@ class GostBuilder:
         p.paragraph_format.first_line_indent = Cm(0)
         field(p, "PAGE", "1")
         for r in p.runs:
-            set_run_font(r, size=SIZE_SMALL)
+            set_run_font(r, name=self.font_body, size=SIZE_SMALL)
 
     def para(self, text="", style=None, align=WD_ALIGN_PARAGRAPH.JUSTIFY,
-             first_line=Cm(1.25), size=SIZE, space_before=0, space_after=0,
+             first_line=Cm(1.25), size=None, space_before=0, space_after=0,
              keep_next=False, left=0, italic=False, bold=False, spacing=1.5):
+        size = self.size_body if size is None else size
         p = self.doc.add_paragraph(style=style)
         self._take_break(p)
         pf = p.paragraph_format
@@ -826,7 +863,8 @@ class GostBuilder:
         pf.keep_with_next = keep_next
         pf.left_indent = left
         if text:
-            add_inline(p, text, size=size, base_bold=bold, latex=self.meta.get("latex", True))
+            add_inline(p, text, size=size, base_bold=bold, latex=self.meta.get("latex", True),
+                       inline=self.inline)
             if italic:
                 for r in p.runs:
                     r.font.italic = True
@@ -858,7 +896,7 @@ class GostBuilder:
             no_autohyphens(p._p)
             if text:
                 r = p.add_run(text)
-                set_run_font(r, size=size, bold=bold)
+                set_run_font(r, name=self.font_body, size=size, bold=bold)
             return p
 
         for ln in m.get("university_lines") or []:
@@ -909,7 +947,7 @@ class GostBuilder:
         p.add_run(city).add_break()
         p.add_run(str(m.get("year") or date.today().year))
         for r in p.runs:
-            set_run_font(r, size=14)
+            set_run_font(r, name=self.font_body, size=14)
 
     def toc(self):
         h = self.para("Содержание", align=WD_ALIGN_PARAGRAPH.CENTER, first_line=Cm(0),
@@ -981,7 +1019,7 @@ class GostBuilder:
             r.text = line
             for t in r._r.findall(qn("w:t")):
                 t.set(qn("xml:space"), "preserve")
-            set_run_font(r, name="Courier New", size=11)
+            set_run_font(r, name=self.font_code, size=self.size_code)
 
     def render_table(self, b):
         header, rows = b["header"], b["rows"]
@@ -997,7 +1035,7 @@ class GostBuilder:
             p.paragraph_format.first_line_indent = Cm(0)
             p.paragraph_format.line_spacing = 1.0
             add_inline(p, LABEL_RE.sub("", txt), size=SIZE_SMALL, base_bold=True,
-                       latex=self.meta.get("latex", True))
+                       latex=self.meta.get("latex", True), inline=self.inline)
         for i, row in enumerate(rows, 1):
             for j in range(ncols):
                 txt = LABEL_RE.sub("", row[j]) if j < len(row) else ""
@@ -1005,7 +1043,8 @@ class GostBuilder:
                 p.alignment = WD_ALIGN_PARAGRAPH.LEFT
                 p.paragraph_format.first_line_indent = Cm(0)
                 p.paragraph_format.line_spacing = 1.0
-                add_inline(p, txt, size=SIZE_SMALL, latex=self.meta.get("latex", True))
+                add_inline(p, txt, size=SIZE_SMALL, latex=self.meta.get("latex", True),
+                           inline=self.inline)
         fix_table(table, widths)
         if self.meta.get("table_keep_together", True):
             # не разрывать таблицу между страницами (пока помещается)
@@ -1020,27 +1059,34 @@ class GostBuilder:
             self._renumber_caption(prev, "Таблица", self.table_no)
         else:
             p = self.doc.add_paragraph()
-            p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+            p.alignment = self._caption_align()
             p.paragraph_format.first_line_indent = Cm(0)
             p.paragraph_format.line_spacing = 1.0
             p.paragraph_format.keep_with_next = True
             r = p.add_run(f"Таблица {self.table_no}")
-            set_run_font(r, size=SIZE_SMALL)
+            set_run_font(r, name=self.font_body, size=SIZE_SMALL)
             table._tbl.addprevious(p._p)
+
+    def _caption_align(self):
+        return {
+            "left": WD_ALIGN_PARAGRAPH.LEFT,
+            "center": WD_ALIGN_PARAGRAPH.CENTER,
+            "right": WD_ALIGN_PARAGRAPH.RIGHT,
+        }[self.table_caption_align]
 
     def _renumber_caption(self, p, kind: str, num: int):
         body = CAPTION_RE.sub("", p.text.strip()).strip(" –—-")
         new = f"{kind} {num}" + (f" – {body}" if body else "")
         for r in list(p.runs):
             r._r.getparent().remove(r._r)
-        # подпись таблицы — справа (осознанное отклонение от ГОСТа)
-        p.alignment = (WD_ALIGN_PARAGRAPH.RIGHT if kind == "Таблица"
+        # подпись таблицы выравнивается по objects.table_caption_align (по умолчанию справа)
+        p.alignment = (self._caption_align() if kind == "Таблица"
                        else WD_ALIGN_PARAGRAPH.CENTER)
         p.paragraph_format.first_line_indent = Cm(0)
         p.paragraph_format.line_spacing = 1.0
         p.paragraph_format.keep_with_next = True
         r = p.add_run(new)
-        set_run_font(r, size=SIZE_SMALL)
+        set_run_font(r, name=self.font_body, size=SIZE_SMALL)
 
     def render_image(self, b, base_dir: Path):
         src = Path(b["src"])
@@ -1082,7 +1128,7 @@ class GostBuilder:
             cap.paragraph_format.line_spacing = 1.0
             cap.paragraph_format.space_after = Pt(0)
             r = cap.add_run(f"Рисунок {self.figure_no} – {alt}")
-            set_run_font(r, size=SIZE_SMALL)
+            set_run_font(r, name=self.font_body, size=SIZE_SMALL)
 
     def render_formula(self, text):
         text = LABEL_RE.sub("", text).strip()
@@ -1098,7 +1144,7 @@ class GostBuilder:
         pf.tab_stops.add_tab_stop(Cm(TEXT_WIDTH_CM / 2), WD_TAB_ALIGNMENT.CENTER)
         pf.tab_stops.add_tab_stop(Cm(TEXT_WIDTH_CM), WD_TAB_ALIGNMENT.RIGHT)
         p.add_run("\t")
-        add_formula_inline(p, text, SIZE, self.meta.get("latex", True) and self._omml)
+        add_formula_inline(p, text, self.size_body, self.meta.get("latex", True) and self._omml)
         if self.meta.get("formula_numbers", True):
             if num:
                 if num.isdigit():
@@ -1107,13 +1153,13 @@ class GostBuilder:
                 self.formula_no += 1
                 num = str(self.formula_no)
             r = p.add_run("\t(" + num + ")")
-            set_run_font(r, size=SIZE)
+            set_run_font(r, size=self.size_body)
 
     def omml_note(self) -> str:
         return "" if self._omml else self._omml_err
 
 
-def apply_object_spacing(doc):
+def apply_object_spacing(doc, space_pt: float = OBJECT_SPACE_PT):
     """Воздух после рисунка (с подписью) и таблицы — через space_before следующего абзаца.
 
     Так отступ не дублируется с space_after подписи и не отрывает подпись от
@@ -1143,8 +1189,8 @@ def apply_object_spacing(doc):
         if p.style.name.startswith("Heading"):
             continue  # у заголовка свой space_before из стиля
         current = p.paragraph_format.space_before
-        if current is None or current < Pt(OBJECT_SPACE_PT):
-            p.paragraph_format.space_before = Pt(OBJECT_SPACE_PT)
+        if current is None or current < Pt(space_pt):
+            p.paragraph_format.space_before = Pt(space_pt)
 
 
 # ---------------------------------------------------------------- шаблон титула
@@ -1229,7 +1275,8 @@ def open_template(path: Path, mapping: dict):
 
 # ---------------------------------------------------------------- word/pdf
 def word_export(docx_path: Path, pdf_path: Path | None = None, timeout: int = 180,
-                table_continuation: bool = True):
+                table_continuation: bool = True, table_caption_align: str = "right",
+                embed_fonts: bool = True):
     """Обновляет поля (TOC), режет длинные таблицы и экспортирует PDF через Word.
 
     Зависший Word убивается по таймауту, сборка docx при этом остаётся целой.
@@ -1239,7 +1286,8 @@ def word_export(docx_path: Path, pdf_path: Path | None = None, timeout: int = 18
     docx_path = Path(docx_path).resolve()
     pdf_path = Path(pdf_path).resolve() if pdf_path else None
     cmd = [sys.executable, "-X", "utf8", "-m", "md2gost.wordexport",
-           str(docx_path), str(pdf_path or ""), "1" if table_continuation else "0"]
+           str(docx_path), str(pdf_path or ""), "1" if table_continuation else "0",
+           table_caption_align, "1" if embed_fonts else "0"]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout,
                            creationflags=0x08000000 if sys.platform == "win32" else 0)
@@ -1281,10 +1329,92 @@ def _is_code_paragraph(p) -> bool:
     return False
 
 
+def md_reference_issues(md_path: Path) -> list[str]:
+    """Проверки исходника .md: ссылки @fig: и существование !include.
+
+    Вызывается из verify, если рядом с docx лежит .md.
+    """
+    md_path = Path(md_path)
+    issues: list[str] = []
+    try:
+        fm, body = parse_front_matter(_read_text(md_path))
+    except SystemExit as e:
+        return [str(e)]
+
+    # !include — файл должен существовать до разбора блоков
+    for line in body.splitlines():
+        m = INCLUDE_RE.match(line.strip())
+        if not m:
+            continue
+        name = m.group("path").strip()
+        if len(name) >= 2 and name[0] == name[-1] and name[0] in "\"'":
+            name = name[1:-1]
+        src = Path(name)
+        if not src.is_absolute():
+            src = md_path.parent / src
+        if not src.is_file():
+            issues.append(f"!include: файл не найден: {name}")
+
+    try:
+        blocks = parse_blocks(body.splitlines(), md_path.parent)
+    except SystemExit as e:
+        return issues + [str(e)]
+
+    image_labels: set[str] = set()
+    for b in blocks:
+        if b["type"] != "image":
+            continue
+        raw = b.get("attrs", {}).get("#", "") + " " + b.get("alt", "")
+        m = re.search(r"#fig:([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)", raw)
+        if m:
+            image_labels.add(m.group(1))
+        else:
+            issues.append(f"рисунок без метки #fig: — на него нельзя сослаться через @fig: ({b.get('src', '')})")
+
+    refs: set[str] = set()
+
+    def scan(text: str) -> None:
+        refs.update(key for kind, key in REF_RE.findall(text) if kind == "fig")
+
+    for b in blocks:
+        if b["type"] in ("para", "heading", "quote", "formula"):
+            scan(b.get("text", ""))
+        elif b["type"] == "list":
+            for item in b.get("items", []):
+                scan(item)
+        elif b["type"] == "table":
+            for cell in b.get("header", []):
+                scan(cell)
+            for row in b.get("rows", []):
+                for cell in row:
+                    scan(cell)
+
+    for key in sorted(image_labels - refs):
+        issues.append(f"на рисунок @fig:{key} нет ссылки @fig:{key} в тексте")
+    for key in sorted(refs - image_labels):
+        issues.append(f"нет рисунка с меткой #fig:{key} (есть ссылка @fig:{key})")
+    return issues
+
+
+def _styles_for_docx(docx_path: Path) -> dict:
+    """Стили из соседнего .md, иначе дефолтные (профиль gost)."""
+    md = Path(docx_path).with_suffix(".md")
+    if md.exists():
+        try:
+            fm, _ = parse_front_matter(_read_text(md))
+            return load_styles(md.parent, fm.get("styles"))
+        except SystemExit:
+            pass
+    return DEFAULT_STYLES
+
+
 def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
-           vkr: bool = False) -> list[str]:
+           vkr: bool = False, styles: dict | None = None) -> list[str]:
     issues: list[str] = []
     docx_path = Path(docx_path)
+    styles = styles or _styles_for_docx(docx_path)
+    body_font = styles["fonts"]["body"]["name"]
+    body_size = styles["fonts"]["body"]["size"]
     doc = Document(str(docx_path))
     sec = doc.sections[0]
 
@@ -1297,10 +1427,10 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
     if margins != (3.0, 1.5, 2.0, 2.0):
         issues.append(f"поля {margins} см, нужно (3, 1.5, 2, 2)")
     normal = doc.styles["Normal"]
-    if normal.font.name != FONT:
-        issues.append(f"шрифт Normal = {normal.font.name}, нужен {FONT}")
-    if normal.font.size and normal.font.size.pt != SIZE:
-        issues.append(f"кегль Normal = {normal.font.size.pt}, нужен {SIZE}")
+    if normal.font.name != body_font:
+        issues.append(f"шрифт Normal = {normal.font.name}, нужен {body_font}")
+    if normal.font.size and normal.font.size.pt != body_size:
+        issues.append(f"кегль Normal = {normal.font.size.pt}, нужен {body_size}")
     if normal.paragraph_format.line_spacing not in (1.5, None):
         issues.append(f"интервал Normal = {normal.paragraph_format.line_spacing}, нужен 1.5")
 
@@ -1380,6 +1510,8 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
     try:
         if md_sibling.exists() and md_sibling.stat().st_mtime > docx_path.stat().st_mtime + 1:
             issues.append(f"docx старше {md_sibling.name} — пересоберите документ")
+        elif md_sibling.exists():
+            issues.extend(md_reference_issues(md_sibling))
     except OSError:
         pass
 
@@ -1544,6 +1676,7 @@ def build(md_path, out_path=None, pdf: bool = False, overrides: dict | None = No
     meta.update(fm)
     if overrides:
         meta.update(overrides)
+    styles = load_styles(md_path.parent, fm.get("styles"))
 
     blocks = parse_blocks(body.splitlines(), md_path.parent)
     labels, lerrors = collect_labels(blocks, meta)
@@ -1570,7 +1703,7 @@ def build(md_path, out_path=None, pdf: bool = False, overrides: dict | None = No
         else:
             print(f"! шаблон титула не найден: {tp}", file=sys.stderr)
 
-    gb = GostBuilder(meta, base_doc)
+    gb = GostBuilder(meta, base_doc, styles)
     if base_doc is None and _title_needed(meta):
         if not (meta.get("topic") or meta.get("title")):
             print("! тема не задана (topic) — титул будет с пустой темой", file=sys.stderr)
@@ -1578,7 +1711,7 @@ def build(md_path, out_path=None, pdf: bool = False, overrides: dict | None = No
     elif base_doc is not None:
         gb._pending_break = True
     gb.render(blocks, md_path.parent)
-    apply_object_spacing(gb.doc)
+    apply_object_spacing(gb.doc, styles["objects"].get("space_after", OBJECT_SPACE_PT))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     gb.doc.save(str(out_path))
     note = gb.omml_note()
@@ -1590,7 +1723,10 @@ def build(md_path, out_path=None, pdf: bool = False, overrides: dict | None = No
         pdf_path = out_path.with_suffix(".pdf")
         try:
             word_export(out_path, pdf_path,
-                        table_continuation=meta.get("table_continuation", True))
+                        table_continuation=(styles["export"].get("table_continuation", True)
+                                            and meta.get("table_continuation", True)),
+                        table_caption_align=styles["objects"].get("table_caption_align", "right"),
+                        embed_fonts=styles["export"].get("embed_fonts", True))
         except Exception as e:  # noqa: BLE001
             where = "Windows + Microsoft Word" if sys.platform == "win32" else "Windows (на этой ОС PDF не собирается)"
             print(f"! PDF не собран ({e}). Нужен {where}. docx готов — поля обнови в Word вручную.",

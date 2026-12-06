@@ -20,15 +20,17 @@ md2gost build report.md --pdf
 
 | Возможность | Как |
 |---|---|
-| Страница и текст | A4, 30/15/20/20 мм, TNR 14, 1,5, отступ 1,25 см, по ширине, автоперенос |
-| Заголовки | H1 по центру, H2/H3 слева; номера вырезаются, для ВКР — `--numbered-headings` |
+| Страница и текст | A4, 30/15/20/20 мм, TNR 14, 1,5, отступ 1,25 см, по ширине, автоперенос; шрифты и кегли настраиваются |
+| Профили оформления | `gost`, `jetbrains`, `consolas` в `styles.profile` или `gost.yaml` |
+| Заголовки | H1 по центру, H2/H3 слева; номера вырезаются, для ВКР — `--numbered-headings`; интервалы и кегли из конфига |
 | Таблицы | сетка, фиксированные ширины по содержимому (16,5 см), 12 пт, подпись справа, шапка повторяется, «Продолжение таблицы N» на новой странице |
 | Рисунки | по центру, ≤ 17,5 см, подпись «Рисунок N – …» снизу |
 | Формулы | LaTeX `$$...$$` → нативная формула Word (OMML), номер справа |
 | Титул | из docx-шаблона с `{{плейсхолдерами}}` или из метаданных |
 | Содержание | поле TOC, обновляется Word |
 | PDF | через Word COM (Windows + Microsoft Word) |
-| Самопроверка | `md2gost verify` — поля, шрифты, таблицы, подписи, ссылки, библиография |
+| Шрифты в docx | встраиваются (`export.embed_fonts`), документ выглядит одинаково без установленного шрифта |
+| Самопроверка | `md2gost verify` — поля, шрифты, таблицы, подписи, ссылки, библиография, `@fig:` и `!include` |
 
 ## Установка
 
@@ -106,6 +108,52 @@ md2gost build report.md --pdf
 `table_keep_together`, `table_continuation`.
 
 Пример конфигурации — [`examples/university.yaml`](examples/university.yaml).
+
+## Оформление: конфиг и профили
+
+Шрифты, кегли, интервалы и экспорт задаются не в коде, а в конфиге. Порядок
+применения (позже перекрывает раньше):
+
+1. встроенные значения (`md2gost/gost.yaml`);
+2. профиль `profile: gost | jetbrains | consolas`;
+3. `gost.yaml` / `gost.yml` / `.gost.yaml` рядом с `.md`; если рядом нет —
+   `~/.config/md2gost/gost.yaml`;
+4. ключ `styles:` в front matter документа.
+
+```yaml
+styles:
+  profile: jetbrains
+  fonts:
+    body:   {name: "Times New Roman", size: 14}
+    code:   {name: "JetBrains Mono", size: 11}
+    inline: {name: "JetBrains Mono", size: 13, bold: false}
+  headings:
+    h1: {size: 14, bold: true, space_before: 18, space_after: 12}
+    h2: {size: 14, bold: true, space_before: 12, space_after: 8}
+    h3: {size: 14, bold: true, italic: true, space_before: 12, space_after: 8}
+  objects:
+    space_after: 10
+    table_caption_align: right
+  export:
+    embed_fonts: true
+    table_continuation: true
+```
+
+Профили:
+
+- `gost` — текущее поведение: Times New Roman 14, код Courier New 11,
+  инлайн Courier New 13;
+- `jetbrains` — код и инлайн `JetBrains Mono`, блоки 11 пт, инлайн 13 пт;
+- `consolas` — то же на Consolas, блоки 12 пт, инлайн 14 пт.
+
+В `gost.yaml` стили можно писать под ключом `styles:`, а рядом — обычные
+метаданные (`topic`, `student`, …). В front matter используется только
+`styles:`. Неизвестный ключ, кривой YAML или неизвестный профиль — ошибка с
+файлом и строкой, код возврата не 0.
+
+`export.embed_fonts: true` (по умолчанию) встраивает TrueType-шрифты в docx:
+документ открывается одинаково на машине без нужного шрифта. Если Word не
+смог — сборка не падает, выводится предупреждение.
 
 ## Титульный лист
 

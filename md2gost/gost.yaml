@@ -1,0 +1,23 @@
+# Встроенные значения оформления md2gost (профиль gost).
+# Такой же файл можно положить рядом с .md или в ~/.config/md2gost/gost.yaml.
+# Приоритет: дефолты < profile < gost.yaml < styles: во front matter.
+
+profile: gost
+
+fonts:
+  body:   {name: "Times New Roman", size: 14}
+  code:   {name: "Courier New", size: 11}
+  inline: {name: "Courier New", size: 13, bold: false}
+
+headings:
+  h1: {size: 14, bold: true, space_before: 18, space_after: 12}
+  h2: {size: 14, bold: true, space_before: 12, space_after: 8}
+  h3: {size: 14, bold: true, italic: true, space_before: 12, space_after: 8}
+
+objects:
+  space_after: 10
+  table_caption_align: right
+
+export:
+  embed_fonts: true
+  table_continuation: true

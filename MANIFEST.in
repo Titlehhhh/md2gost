@@ -6,4 +6,5 @@ include AGENTS.md
 recursive-include examples *.md *.yaml *.png
 recursive-include skills *.md
 recursive-include md2gost/templates *.docx
+include md2gost/gost.yaml
 recursive-include tests *.py
