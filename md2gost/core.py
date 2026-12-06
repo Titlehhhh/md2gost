@@ -75,6 +75,21 @@ INLINE_RE = re.compile(
 CAPTION_RE = re.compile(r"^(?:Таблица|Рисунок)\s*[\d.]*\s*[–—-]?\s*")
 CONFIG_FILES = ("gost.yaml", "gost.yml", ".gost.yaml")
 
+# !include <путь> [lang=...] — вставить файл как блок кода
+INCLUDE_RE = re.compile(
+    r"^!include\s+(?P<path>.+?)(?:\s+lang=(?P<lang>[A-Za-z0-9_+#.-]+))?\s*$"
+)
+INCLUDE_LANGS = {
+    ".yml": "yaml",
+    ".yaml": "yaml",
+    ".py": "python",
+    ".json": "json",
+    ".toml": "toml",
+    ".ps1": "powershell",
+    ".conf": "ini",
+    ".ini": "ini",
+}
+
 
 # ---------------------------------------------------------------- конфиг
 def _read_text(path: Path) -> str:
@@ -404,8 +419,38 @@ def add_formula_inline(paragraph, latex: str, size: int = SIZE, use_omml: bool =
     set_run_font(r, name="Cambria Math", size=size)
 
 
+# ---------------------------------------------------------------- include
+def include_lang(path: str | Path) -> str:
+    """Язык блока кода по расширению файла (для .conf/.ini и прочего — text)."""
+    return INCLUDE_LANGS.get(Path(path).suffix.lower(), "text")
+
+
+def read_include(raw_path: str, base_dir: Path) -> str:
+    """Читает файл для `!include`: UTF-8 без BOM, хвостовые пустые строки срезаны.
+
+    Отсутствие файла или путь на каталог — ошибка сборки, не пустой блок.
+    """
+    name = raw_path.strip()
+    if len(name) >= 2 and name[0] == name[-1] and name[0] in "\"'":
+        name = name[1:-1]
+    src = Path(name)
+    if not src.is_absolute():
+        src = base_dir / src
+    if not src.is_file():
+        raise SystemExit(f"!include: файл не найден: {name}")
+    try:
+        text = src.read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise SystemExit(f"!include: файл не в UTF-8: {name}") from None
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- parser
-def parse_blocks(lines: list[str]) -> list[dict]:
+def parse_blocks(lines: list[str], base_dir: Path | str | None = None) -> list[dict]:
+    base_dir = Path(base_dir) if base_dir is not None else Path.cwd()
     blocks: list[dict] = []
     i, n = 0, len(lines)
     while i < n:
@@ -420,6 +465,13 @@ def parse_blocks(lines: list[str]) -> list[dict]:
             continue
         if s in ("<!-- toc -->", "<!--toc-->", "{{toc}}"):
             blocks.append({"type": "toc"})
+            i += 1
+            continue
+        m = INCLUDE_RE.match(s)
+        if m:
+            lang = m.group("lang") or include_lang(Path(m.group("path").strip().strip("\"'")))
+            text = read_include(m.group("path"), base_dir)
+            blocks.append({"type": "code", "text": text, "lang": lang})
             i += 1
             continue
         if s.startswith("```"):
@@ -493,7 +545,7 @@ def parse_blocks(lines: list[str]) -> list[dict]:
             if (not t or t.startswith(("#", "```", ">", "|", "$$")) or
                     re.match(r"^(-{3,}|\*{3,}|<!--)", t) or
                     re.match(r"^(\s*)([-*+]|\d+[.)])\s+", lines[i]) or
-                    re.match(r"^!\[", t)):
+                    re.match(r"^!\[", t) or t.startswith("!include ")):
                 break
             buf.append(t)
             i += 1
@@ -594,7 +646,10 @@ def lint(md_path, meta: dict | None = None) -> list[str]:
         return [f"файл не найден: {md_path}"]
     fm, body = parse_front_matter(_read_text(md_path))
     meta = {**(meta or {}), **fm}
-    blocks = parse_blocks(body.splitlines())
+    try:
+        blocks = parse_blocks(body.splitlines(), md_path.parent)
+    except SystemExit as e:
+        return [str(e)]
 
     labels, lerrors = collect_labels(blocks, meta)
     issues.extend(lerrors)
@@ -1490,7 +1545,7 @@ def build(md_path, out_path=None, pdf: bool = False, overrides: dict | None = No
     if overrides:
         meta.update(overrides)
 
-    blocks = parse_blocks(body.splitlines())
+    blocks = parse_blocks(body.splitlines(), md_path.parent)
     labels, lerrors = collect_labels(blocks, meta)
     for e in lerrors:
         print(f"! {e}", file=sys.stderr)

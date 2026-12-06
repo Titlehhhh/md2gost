@@ -372,3 +372,119 @@ def test_heading_spacing_and_table_caption_right(tmp_path):
     assert fig_cap.text.startswith("Рисунок 1")
     assert after_fig.text.startswith("Текст после рисунка")
     assert after_fig.paragraph_format.space_before.pt >= 8
+
+
+# ---------------------------------------------------------------- !include
+YAML_INCLUDE = (
+    "services:\n"
+    "  rabbitmq:\n"
+    "    image: rabbitmq:3-management\n"
+    "    ports:\n"
+    '      - "5672:5672"\n'
+)
+
+
+def _include_md(tmp_path: Path, directive: str, name: str = "doc.md") -> Path:
+    md = tmp_path / name
+    md.write_text(
+        "---\ntitle_page: false\n---\n\n# Конфигурация\n\n" + directive + "\n\nТекст после.\n",
+        encoding="utf-8",
+    )
+    return md
+
+
+def test_include_inserts_file_verbatim(tmp_path):
+    (tmp_path / "docker-compose.yml").write_text(YAML_INCLUDE, encoding="utf-8")
+    md = _include_md(tmp_path, "!include docker-compose.yml")
+    out, _ = build(md, tmp_path / "out.docx")
+    code = [p.text for p in Document(str(out)).paragraphs if p.style.name == "Code"]
+    assert code == YAML_INCLUDE.rstrip("\n").split("\n")
+    for p in Document(str(out)).paragraphs:
+        if p.style.name == "Code":
+            for r in p.runs:
+                assert r.font.name == "Courier New"
+
+
+def test_include_strips_bom_and_trailing_blank_lines(tmp_path):
+    (tmp_path / "rabbitmq.conf").write_bytes(
+        b"\xef\xbb\xbflisteners.tcp.default = 5672\r\n\r\nmanagement.tcp.port = 15672\r\n\r\n"
+    )
+    md = _include_md(tmp_path, "!include rabbitmq.conf")
+    out, _ = build(md, tmp_path / "out.docx")
+    code = [p.text for p in Document(str(out)).paragraphs if p.style.name == "Code"]
+    assert code == ["listeners.tcp.default = 5672", "", "management.tcp.port = 15672"]
+
+
+def test_include_lang_by_extension(tmp_path):
+    (tmp_path / "a.yml").write_text("a: 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "c.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "d.toml").write_text("a = 1\n", encoding="utf-8")
+    (tmp_path / "e.ps1").write_text("Get-Date\n", encoding="utf-8")
+    (tmp_path / "f.conf").write_text("a=1\n", encoding="utf-8")
+    (tmp_path / "g.txt").write_text("plain\n", encoding="utf-8")
+    expected = {
+        "a.yml": "yaml", "b.py": "python", "c.json": "json",
+        "d.toml": "toml", "e.ps1": "powershell", "f.conf": "ini", "g.txt": "text",
+    }
+    for name, lang in expected.items():
+        blocks = parse_blocks([f"!include {name}"], tmp_path)
+        assert blocks == [{"type": "code", "text": Path(tmp_path / name).read_text(encoding="utf-8").rstrip("\n"),
+                           "lang": lang}], name
+
+
+def test_include_lang_override(tmp_path):
+    (tmp_path / "rabbitmq.conf").write_text("a = 1\n", encoding="utf-8")
+    blocks = parse_blocks(["!include rabbitmq.conf lang=ini"], tmp_path)
+    assert blocks[0]["lang"] == "ini"
+    (tmp_path / "x.txt").write_text("a = 1\n", encoding="utf-8")
+    blocks = parse_blocks(["!include x.txt lang=nginx"], tmp_path)
+    assert blocks[0]["lang"] == "nginx"
+
+
+def test_include_nested_path(tmp_path):
+    sub = tmp_path / "docs" / "text"
+    sub.mkdir(parents=True)
+    (tmp_path / "shared.yml").write_text("shared: true\n", encoding="utf-8")
+    md = _include_md(sub, "!include ../../shared.yml")
+    out, _ = build(md, sub / "out.docx")
+    code = [p.text for p in Document(str(out)).paragraphs if p.style.name == "Code"]
+    assert code == ["shared: true"]
+
+
+def test_include_missing_file_fails_build(tmp_path):
+    import pytest
+    md = _include_md(tmp_path, "!include nope.yml")
+    with pytest.raises(SystemExit) as e:
+        build(md, tmp_path / "out.docx")
+    assert "!include: файл не найден: nope.yml" in str(e.value)
+
+
+def test_include_missing_file_fails_cli(tmp_path):
+    import pytest
+
+    from md2gost.cli import main
+    md = _include_md(tmp_path, "!include nope.yml")
+    with pytest.raises(SystemExit) as e:
+        main(["build", str(md)])
+    assert "!include: файл не найден: nope.yml" in str(e.value)
+    assert e.value.code not in (0, None)
+    assert not (tmp_path / "doc.docx").exists()
+
+
+def test_include_directory_fails_build(tmp_path):
+    import pytest
+    (tmp_path / "conf").mkdir()
+    md = _include_md(tmp_path, "!include conf")
+    with pytest.raises(SystemExit) as e:
+        build(md, tmp_path / "out.docx")
+    assert "!include: файл не найден: conf" in str(e.value)
+
+
+def test_include_does_not_glue_into_paragraph(tmp_path):
+    (tmp_path / "a.yml").write_text("a: 1\n", encoding="utf-8")
+    blocks = parse_blocks(["Текст.", "!include a.yml", "Ещё текст."], tmp_path)
+    assert [b["type"] for b in blocks] == ["para", "code", "para"]
+    assert blocks[0]["text"] == "Текст."
+    assert blocks[2]["text"] == "Ещё текст."
+
