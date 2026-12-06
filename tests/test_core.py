@@ -229,3 +229,146 @@ def _tiny_png() -> bytes:
     return base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
     )
+
+
+CODE = (
+    'if __name__ == "__main__":\n'
+    '    print("**", "{{.Names}}", "a  b", \'(пу- сто)\')\n'
+    '\n'
+    "    total = a*b + {x} + _y_ + `z`\n"
+    '    long = "' + "x" * 120 + '"\n'
+)
+
+
+def test_code_block_is_verbatim(tmp_path):
+    text = "---\ntitle_page: false\n---\n\n# Т\n\n```python\n" + CODE + "\n```\n"
+    doc = Document(str(_build(tmp_path, text)))
+    code = [p for p in doc.paragraphs if p.style.name == "Code"]
+    assert [p.text for p in code] == CODE.split("\n")
+    for p in code:
+        assert p._p.find(qn("w:pPr") + "/" + qn("w:suppressAutoHyphens")) is not None
+        for r in p.runs:
+            assert r.font.name == "Courier New"
+
+
+def test_code_block_empty_lines_not_counted_by_verify(tmp_path):
+    path = _build(tmp_path, "---\ntitle_page: false\n---\n\n# Т\n\n```\na = 1\n\nb = 2\n\n```\n")
+    assert not [i for i in verify(path) if "пустые абзацы" in i]
+
+
+def test_verify_ignores_placeholders_in_code(tmp_path):
+    text = "---\ntitle_page: false\n---\n\n# Т\n\n```\necho \"{{.Names}}\"\n```\n"
+    issues = verify(_build(tmp_path, text))
+    assert not [i for i in issues if "плейсхолдеры" in i]
+
+
+def test_theme_minor_font_is_times_new_roman(tmp_path):
+    path = _build(tmp_path, "---\ntitle_page: false\ntoc: true\n---\n\n# Т\n\nТекст.\n")
+    theme = next(p for p in Document(str(path)).part.package.iter_parts()
+                 if "theme1" in str(p.partname)).blob.decode("utf-8")
+    for tag in ("majorFont", "minorFont"):
+        block = theme[theme.index(f"<a:{tag}"):]
+        block = block[:block.index(f"</a:{tag}>")]
+        assert 'typeface="Times New Roman"' in block, tag
+        assert "Cambria" not in block and "Calibri" not in block, tag
+
+
+def test_toc_pdf_has_no_cambria(tmp_path):
+    import pytest
+    md = tmp_path / "toc.md"
+    md.write_text("---\ntitle_page: false\ntoc: true\ntopic: Тема\n---\n\n# Раздел\n\nТекст.\n\n## Подраздел\n\nЕщё текст.\n",
+                  encoding="utf-8")
+    out, pdf = build(md, tmp_path / "toc.docx", pdf=True)
+    if pdf is None or not pdf.exists():
+        pytest.skip("PDF не собран: нет Word")
+    fonts = set()
+    try:
+        from pypdf import PdfReader
+        for page in PdfReader(str(pdf)).pages:
+            res = page.get("/Resources")
+            if res is None:
+                continue
+            for f in (res.get("/Font") or {}).values():
+                try:
+                    fonts.add(str(f.get_object().get("/BaseFont")))
+                except Exception:
+                    continue
+    except ImportError:
+        fitz = pytest.importorskip("fitz")
+        doc = fitz.open(str(pdf))
+        for page in doc:
+            fonts.update(f[3] for f in page.get_fonts())
+    assert not [f for f in fonts if "Cambria" in f and "Math" not in f], fonts
+
+
+def test_verify_warns_stale_md(tmp_path):
+    import os
+    base = "---\ntitle_page: false\n---\n\n# Т\n\nТекст.\n"
+    path = _build(tmp_path, base)
+    md = tmp_path / "doc.md"
+    later = md.stat().st_mtime + 60
+    os.utime(md, (later, later))
+    issues = verify(path)
+    assert any("docx старше" in i for i in issues)
+
+
+def test_verify_reports_missing_file_marker(tmp_path):
+    md = tmp_path / "pic.md"
+    md.write_text("---\ntitle_page: false\n---\n\n# Т\n\n![Схема](nope.png)\n", encoding="utf-8")
+    out, _ = build(md, tmp_path / "pic.docx")
+    issues = verify(out)
+    assert any("[нет файла:" in i for i in issues)
+
+
+def test_title_and_heading_disable_autohyphens(tmp_path):
+    md = tmp_path / "title.md"
+    md.write_text("---\nwork_type: ОТЧЁТ\ndiscipline: Дисциплина\ntopic: Тема\n---\n\n"
+                  "# Очень длинный заголовок раздела\n\nТекст.\n", encoding="utf-8")
+    doc = Document(str(build(md, tmp_path / "title.docx")[0]))
+    checked = 0
+    for p in doc.paragraphs:
+        if "ФЕДЕРАЦИИ" in p.text or p.text.startswith("Очень длинный"):
+            assert p._p.find(qn("w:pPr") + "/" + qn("w:suppressAutoHyphens")) is not None, p.text
+            checked += 1
+    assert checked >= 2
+
+
+def test_heading_spacing_and_table_caption_right(tmp_path):
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.text.paragraph import Paragraph
+
+    (tmp_path / "pic.png").write_bytes(_tiny_png())
+    text = (
+        "---\ntitle_page: false\n---\n\n# Раздел\n\nТекст до таблицы.\n\n"
+        "## Подраздел\n\nСм. таблицу 1.\n\n"
+        "Таблица 1 – Данные\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n"
+        "Текст после таблицы.\n\n"
+        "См. рисунок 1.\n\n![Схема](pic.png){#fig:s width=5cm}\n\n"
+        "Текст после рисунка.\n"
+    )
+    doc = Document(str(_build(tmp_path, text)))
+
+    h1 = doc.styles["Heading 1"].paragraph_format
+    h2 = doc.styles["Heading 2"].paragraph_format
+    h3 = doc.styles["Heading 3"].paragraph_format
+    assert 12 <= h1.space_before.pt <= 18 and h1.space_after.pt >= 8
+    assert 8 <= h2.space_before.pt <= 12 and h2.space_after.pt >= 6
+    assert 8 <= h3.space_before.pt <= 12 and h3.space_after.pt >= 6
+
+    cap = next(p for p in doc.paragraphs if p.text.startswith("Таблица 1"))
+    assert cap.alignment == WD_ALIGN_PARAGRAPH.RIGHT
+    assert "Таблица 1 – Данные" == cap.text
+
+    kids = list(doc.element.body)
+    tbl = next(i for i, c in enumerate(kids) if c.tag == qn("w:tbl"))
+    after_table = Paragraph(kids[tbl + 1], doc)
+    assert after_table.text.startswith("Текст после таблицы")
+    assert after_table.paragraph_format.space_before.pt >= 8
+
+    fig = next(i for i, c in enumerate(kids)
+               if c.tag == qn("w:p") and c.findall(".//" + qn("w:drawing")))
+    fig_cap = Paragraph(kids[fig + 1], doc)
+    after_fig = Paragraph(kids[fig + 2], doc)
+    assert fig_cap.text.startswith("Рисунок 1")
+    assert after_fig.text.startswith("Текст после рисунка")
+    assert after_fig.paragraph_format.space_before.pt >= 8

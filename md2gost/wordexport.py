@@ -184,6 +184,12 @@ def main() -> int:
             try:
                 for toc in doc.TablesOfContents:
                     toc.Update()
+                    # Word пишет в TOC runs тему minorHAnsi (Cambria) —
+                    # принудительно TNR, как тело документа
+                    try:
+                        toc.Range.Font.Name = "Times New Roman"
+                    except Exception:
+                        pass
             except Exception:
                 pass
             doc.Repaginate()

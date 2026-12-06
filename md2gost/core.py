@@ -28,6 +28,7 @@ from .omml import latex_to_omml, omml_available
 FONT = "Times New Roman"
 SIZE = 14
 SIZE_SMALL = 12
+OBJECT_SPACE_PT = 10  # воздух между рисунком/таблицей и следующим абзацем
 TEXT_WIDTH_CM = 16.5
 TWIP_PER_CM = 566.929
 
@@ -213,6 +214,25 @@ def set_style_paragraph(style, align=WD_ALIGN_PARAGRAPH.JUSTIFY, first_line=Cm(1
     pf.widow_control = True
 
 
+# w:suppressAutoHyphens по схеме pPr обязан стоять здесь — до spacing/ind/rPr
+_PPR_AFTER_SUPPRESS = (
+    "w:kinsoku", "w:wordWrap", "w:overflowPunct", "w:topLinePunct",
+    "w:autoSpaceDE", "w:autoSpaceDN", "w:bidi", "w:adjustRightInd",
+    "w:snapToGrid", "w:spacing", "w:ind", "w:contextualSpacing",
+    "w:mirrorIndents", "w:suppressOverlap", "w:jc", "w:textDirection",
+    "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl", "w:divId",
+    "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange",
+)
+
+
+def no_autohyphens(element):
+    """Отключает автоперенос для абзаца (w:p) или стиля абзаца."""
+    ppr = element.get_or_add_pPr()
+    if ppr.find(qn("w:suppressAutoHyphens")) is None:
+        ppr.insert_element_before(_el("w:suppressAutoHyphens", val="1"),
+                                  *_PPR_AFTER_SUPPRESS)
+
+
 def add_hyphenation(doc):
     settings = doc.settings.element
     for tag, val in (("w:autoHyphenation", "1"), ("w:hyphenationZone", "360"),
@@ -227,6 +247,34 @@ def add_hyphenation(doc):
         uf = _el("w:updateFields")
         settings.append(uf)
     uf.set(qn("w:val"), "true")
+
+
+def fix_theme_fonts(doc, name: str = FONT):
+    """Ставит TNR в тему docx (majorFont/minorFont).
+
+    Word строит стили TOC от minorFont темы: по умолчанию там Cambria, и
+    оглавление получается не ГОСТ-шрифтом.
+    """
+    from lxml import etree
+
+    ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    for part in doc.part.package.iter_parts():
+        if "theme" not in str(part.partname):
+            continue
+        try:
+            root = etree.fromstring(part.blob)
+        except Exception:
+            continue
+        changed = False
+        for tag in ("majorFont", "minorFont"):
+            for font in root.iter(f"{{{ns}}}{tag}"):
+                for latin in font.findall(f"{{{ns}}}latin"):
+                    if latin.get("typeface") != name:
+                        latin.set("typeface", name)
+                        changed = True
+        if changed:
+            part._blob = etree.tostring(root, xml_declaration=True,
+                                        encoding="UTF-8", standalone=True)
 
 
 def calc_col_widths(header: list[str], rows: list[list[str]], total: float = TEXT_WIDTH_CM) -> list[float]:
@@ -621,17 +669,18 @@ class GostBuilder:
         style_font(normal, FONT, SIZE)
         set_style_paragraph(normal)
 
-        for lvl, align, first, bold, italic in (
-            (1, WD_ALIGN_PARAGRAPH.CENTER, Cm(0), True, False),
-            (2, WD_ALIGN_PARAGRAPH.LEFT, Cm(1.25), True, False),
-            (3, WD_ALIGN_PARAGRAPH.LEFT, Cm(1.25), True, True),
+        for lvl, align, first, bold, italic, before, after in (
+            (1, WD_ALIGN_PARAGRAPH.CENTER, Cm(0), True, False, 18, 12),
+            (2, WD_ALIGN_PARAGRAPH.LEFT, Cm(1.25), True, False, 12, 8),
+            (3, WD_ALIGN_PARAGRAPH.LEFT, Cm(1.25), True, True, 12, 8),
         ):
             st = doc.styles[f"Heading {lvl}"]
             style_font(st, FONT, SIZE, bold=bold)
             st.font.italic = italic
             st.font.color.rgb = RGBColor(0, 0, 0)
             set_style_paragraph(st, align=align, first_line=first, spacing=1.5,
-                                before=0, after=0, keep_next=True)
+                                before=before, after=after, keep_next=True)
+            no_autohyphens(st.element)
             ppr = st.element.get_or_add_pPr()
             ol = ppr.find(qn("w:outlineLvl"))
             if ol is None:
@@ -649,10 +698,25 @@ class GostBuilder:
         cap.font.italic = False
         cap.font.bold = False
 
+        # стиль кода: Courier New и никаких автопереносов/инлайн-разметки
+        self.code_style = "Code"
+        try:
+            code = doc.styles["Code"]
+            if code.type != 1:  # шаблон мог принести символьный стиль «Code»
+                self.code_style = "Code Block"
+                code = doc.styles.add_style("Code Block", 1)
+        except KeyError:
+            code = doc.styles.add_style("Code", 1)
+        style_font(code, "Courier New", 11)
+        set_style_paragraph(code, align=WD_ALIGN_PARAGRAPH.LEFT, first_line=Cm(0),
+                            spacing=1.0, before=0, after=0)
+        no_autohyphens(code.element)
+
         add_hyphenation(doc)
         if self.meta.get("page_numbers", True):
             self._footer_pagenum(sec)
         self._fix_aux_styles()
+        fix_theme_fonts(doc)
 
         props = doc.core_properties
         props.author = self.meta.get("author") or "Автор"
@@ -736,6 +800,7 @@ class GostBuilder:
             pf.line_spacing = 1.0
             pf.space_before = Pt(before)
             pf.space_after = Pt(after)
+            no_autohyphens(p._p)
             if text:
                 r = p.add_run(text)
                 set_run_font(r, size=size, bold=bold)
@@ -795,6 +860,7 @@ class GostBuilder:
                     self.pagebreak()
                 hp = self.doc.add_paragraph(text, style=f"Heading {b['level']}")
                 self._take_break(hp)
+                no_autohyphens(hp._p)
             elif t == "para":
                 text = LABEL_RE.sub("", b["text"]).strip()
                 nxt = blocks[idx + 1]["type"] if idx + 1 < len(blocks) else None
@@ -810,17 +876,34 @@ class GostBuilder:
             elif t == "quote":
                 self.para(LABEL_RE.sub("", b["text"]), left=Cm(1.0), italic=True)
             elif t == "code":
-                for line in b["text"].split("\n"):
-                    p = self.para(line or " ", align=WD_ALIGN_PARAGRAPH.LEFT, first_line=Cm(0),
-                                  spacing=1.0, size=11)
-                    for r in p.runs:
-                        set_run_font(r, name="Courier New", size=11)
+                self.code_block(b["text"])
             elif t == "table":
                 self.render_table(b)
             elif t == "image":
                 self.render_image(b, base_dir)
             elif t == "formula":
                 self.render_formula(b["text"])
+
+    def code_block(self, text: str):
+        """Код попадает в docx дословно: без inline-разметки, переносов и схлопывания пробелов."""
+        for line in text.split("\n"):
+            p = self.doc.add_paragraph(style=self.code_style)
+            self._take_break(p)
+            pf = p.paragraph_format
+            pf.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            pf.first_line_indent = Cm(0)
+            pf.left_indent = Cm(0)
+            pf.line_spacing = 1.0
+            pf.space_before = Pt(0)
+            pf.space_after = Pt(0)
+            no_autohyphens(p._p)
+            if not line:
+                continue
+            r = p.add_run()
+            r.text = line
+            for t in r._r.findall(qn("w:t")):
+                t.set(qn("xml:space"), "preserve")
+            set_run_font(r, name="Courier New", size=11)
 
     def render_table(self, b):
         header, rows = b["header"], b["rows"]
@@ -859,6 +942,7 @@ class GostBuilder:
             self._renumber_caption(prev, "Таблица", self.table_no)
         else:
             p = self.doc.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
             p.paragraph_format.first_line_indent = Cm(0)
             p.paragraph_format.line_spacing = 1.0
             p.paragraph_format.keep_with_next = True
@@ -871,6 +955,9 @@ class GostBuilder:
         new = f"{kind} {num}" + (f" – {body}" if body else "")
         for r in list(p.runs):
             r._r.getparent().remove(r._r)
+        # подпись таблицы — справа (осознанное отклонение от ГОСТа)
+        p.alignment = (WD_ALIGN_PARAGRAPH.RIGHT if kind == "Таблица"
+                       else WD_ALIGN_PARAGRAPH.CENTER)
         p.paragraph_format.first_line_indent = Cm(0)
         p.paragraph_format.line_spacing = 1.0
         p.paragraph_format.keep_with_next = True
@@ -915,7 +1002,7 @@ class GostBuilder:
             cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
             cap.paragraph_format.first_line_indent = Cm(0)
             cap.paragraph_format.line_spacing = 1.0
-            cap.paragraph_format.space_after = Pt(6)
+            cap.paragraph_format.space_after = Pt(0)
             r = cap.add_run(f"Рисунок {self.figure_no} – {alt}")
             set_run_font(r, size=SIZE_SMALL)
 
@@ -946,6 +1033,40 @@ class GostBuilder:
 
     def omml_note(self) -> str:
         return "" if self._omml else self._omml_err
+
+
+def apply_object_spacing(doc):
+    """Воздух после рисунка (с подписью) и таблицы — через space_before следующего абзаца.
+
+    Так отступ не дублируется с space_after подписи и не отрывает подпись от
+    объекта: сами подпись/рисунок помечены keep_with_next.
+    """
+    from docx.text.paragraph import Paragraph
+
+    body = doc.element.body
+    children = list(body)
+    for i, child in enumerate(children):
+        end = None
+        if child.tag == qn("w:tbl"):
+            end = i
+        elif child.tag == qn("w:p") and child.findall(".//" + qn("w:drawing")):
+            end = i
+            nxt = children[i + 1] if i + 1 < len(children) else None
+            if nxt is not None and nxt.tag == qn("w:p"):
+                text = "".join(t.text or "" for t in nxt.findall(".//" + qn("w:t")))
+                if re.match(r"^Рисунок\s+\d+", text.strip()):
+                    end = i + 1
+        if end is None:
+            continue
+        after = children[end + 1] if end + 1 < len(children) else None
+        if after is None or after.tag != qn("w:p"):
+            continue
+        p = Paragraph(after, doc)
+        if p.style.name.startswith("Heading"):
+            continue  # у заголовка свой space_before из стиля
+        current = p.paragraph_format.space_before
+        if current is None or current < Pt(OBJECT_SPACE_PT):
+            p.paragraph_format.space_before = Pt(OBJECT_SPACE_PT)
 
 
 # ---------------------------------------------------------------- шаблон титула
@@ -997,6 +1118,9 @@ def open_template(path: Path, mapping: dict):
             for cell in row.cells:
                 for p in cell.paragraphs:
                     _replace_in_paragraph(p, mapping)
+                    no_autohyphens(p._p)
+    for p in doc.paragraphs:
+        no_autohyphens(p._p)
 
     body = doc.element.body
     children = list(body)
@@ -1065,9 +1189,24 @@ def _iter_body(doc):
             yield Table(child, doc)
 
 
+def _is_code_paragraph(p) -> bool:
+    """Абзац кода/моноширинного текста: пустые строки в нём — не «пустые абзацы»."""
+    if "code" in p.style.name.lower():
+        return True
+    for run in p.runs:
+        rf = run._element.find(qn("w:rPr") + "/" + qn("w:rFonts"))
+        if rf is None:
+            continue
+        name = (rf.get(qn("w:ascii")) or rf.get(qn("w:hAnsi")) or "").lower()
+        if any(k in name for k in ("courier", "consolas", "mono")):
+            return True
+    return False
+
+
 def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
            vkr: bool = False) -> list[str]:
     issues: list[str] = []
+    docx_path = Path(docx_path)
     doc = Document(str(docx_path))
     sec = doc.sections[0]
 
@@ -1136,6 +1275,7 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
 
     empties = [i for i, p in enumerate(doc.paragraphs)
                if i > first_heading and not p.text.strip()
+               and not _is_code_paragraph(p)
                and not p._p.findall(".//" + qn("w:drawing"))
                and not harmless_empty(i, p)]
     if empties:
@@ -1152,9 +1292,24 @@ def verify(docx_path: Path, pdf_path: Path | None = None, strict: bool = False,
     if not author or author == "python-docx":
         issues.append(f"автор в свойствах = {author!r}, нужен ФИО (meta.author)")
     # незаполненные плейсхолдеры шаблона
-    left = [p.text.strip()[:40] for p in doc.paragraphs if "{{" in p.text or "}}" in p.text]
+    left = [p.text.strip()[:40] for p in doc.paragraphs
+            if not _is_code_paragraph(p) and ("{{" in p.text or "}}" in p.text)]
     if left:
         issues.append(f"не подставлены плейсхолдеры: {left[:3]}")
+
+    # устаревшая сборка: .md рядом новее docx
+    md_sibling = docx_path.with_suffix(".md")
+    try:
+        if md_sibling.exists() and md_sibling.stat().st_mtime > docx_path.stat().st_mtime + 1:
+            issues.append(f"docx старше {md_sibling.name} — пересоберите документ")
+    except OSError:
+        pass
+
+    # незамеченные маркеры отсутствующих файлов
+    no_files = [p.text.strip()[:60] for p in doc.paragraphs
+                if not _is_code_paragraph(p) and "[нет файла:" in p.text]
+    if no_files:
+        issues.append(f"в документе маркеры «[нет файла: …]»: {no_files[:3]}")
 
     # дубли номеров формул (OMML или текстовый фолбэк)
     eqnums = []
@@ -1345,6 +1500,7 @@ def build(md_path, out_path=None, pdf: bool = False, overrides: dict | None = No
     elif base_doc is not None:
         gb._pending_break = True
     gb.render(blocks, md_path.parent)
+    apply_object_spacing(gb.doc)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     gb.doc.save(str(out_path))
     note = gb.omml_note()
