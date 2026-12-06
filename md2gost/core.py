@@ -828,10 +828,33 @@ class GostBuilder:
             line(str(m["student"]).replace("\n", " "), 14, align=WD_ALIGN_PARAGRAPH.RIGHT)
         if m.get("teacher"):
             line(f"Проверил: {m['teacher']}", 14, align=WD_ALIGN_PARAGRAPH.RIGHT, before=12)
-        if m.get("city"):
-            line(m["city"], 14, before=110)
-        line(str(m.get("year") or date.today().year), 14)
+        self.title_city()
         self.pagebreak()
+
+    def title_city(self):
+        """Город и год — в нижнем колонтитуле первой страницы, у самого края."""
+        m = self.meta
+        city = m.get("city")
+        if not city:
+            return
+        sec = self.doc.sections[0]
+        sec.different_first_page_header_footer = True
+        footer = sec.first_page_footer
+        footer.is_linked_to_previous = False
+        p = footer.paragraphs[0]
+        for r in list(p.runs):
+            r._r.getparent().remove(r._r)
+        pf = p.paragraph_format
+        pf.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        pf.first_line_indent = Cm(0)
+        pf.line_spacing = 1.0
+        pf.space_before = Pt(0)
+        pf.space_after = Pt(0)
+        no_autohyphens(p._p)
+        p.add_run(city).add_break()
+        p.add_run(str(m.get("year") or date.today().year))
+        for r in p.runs:
+            set_run_font(r, size=14)
 
     def toc(self):
         h = self.para("Содержание", align=WD_ALIGN_PARAGRAPH.CENTER, first_line=Cm(0),
